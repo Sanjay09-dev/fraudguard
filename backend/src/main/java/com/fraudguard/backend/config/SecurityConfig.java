@@ -64,6 +64,7 @@ public class SecurityConfig {
             .sessionManagement(s -> s.sessionCreationPolicy(SessionCreationPolicy.STATELESS))
             .authorizeHttpRequests(auth -> auth
                 .requestMatchers("/api/auth/**").permitAll()
+                .requestMatchers("/error").permitAll()
                 .requestMatchers("/api/alerts/**").hasAnyRole("ANALYST", "ADMIN")
                 .anyRequest().authenticated())
             .oauth2ResourceServer(oauth -> oauth
