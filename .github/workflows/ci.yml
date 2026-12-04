@@ -94,4 +94,14 @@ jobs:
       - name: Create the .env file that Compose expects
         run: cp .env.example .env
       - name: Build all images
-        run: docker compose build
+        run: |
+          for attempt in 1 2 3; do
+            if docker compose build; then
+              exit 0
+            fi
+            if [ "$attempt" -lt 3 ]; then
+              echo "Docker build failed; retrying in 15 seconds (attempt $((attempt + 1)) of 3)."
+              sleep 15
+            fi
+          done
+          exit 1
