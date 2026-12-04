@@ -1,4 +1,314 @@
 [![CI](https://github.com/Sanjay09-dev/fraudguard/actions/workflows/ci.yml/badge.svg)](https://github.com/Sanjay09-dev/fraudguard/actions/workflows/ci.yml)
 
-# fraudguard
-Real-time transaction fraud detection platform (Spring Boot, React, Python ML)
+# Fraudguard
+
+Real-time transaction fraud detection. Every payment is scored by a rule engine and a machine-learning model. Risky payments are held for a human analyst, who confirms fraud or marks a false positive in a web dashboard. The whole stack starts with one `docker compose up`.
+
+![Alert queue](docs/screenshots/alerts.png)
+
+| | |
+|---|---|
+| ![Login](docs/screenshots/login.png) | ![Overview](docs/screenshots/overview.png) |
+| ![Transactions](docs/screenshots/transactions.png) | |
+
+<!-- Demo video: add the link here -->
+
+## What it does
+
+- Accepts payments through a REST API and returns a decision within milliseconds: **approve**, **review**, or **block**.
+- Scores each payment with four behavioural rules (Java) and an XGBoost model (Python), and keeps the higher of the two scores.
+- Keeps working when the model is slow or down: it falls back to rules only and says so in the decision reason.
+- Creates an alert for every flagged payment. Analysts review alerts in the dashboard, and every decision is written to an audit log.
+- Handles retried requests safely with idempotency keys, so a payment is never recorded twice.
+
+## Architecture
+
+```mermaid
+flowchart LR
+    Analyst["Analyst browser"] --> FE["Frontend<br/>React + nginx"]
+    FE -->|"/api"| BE["Backend<br/>Spring Boot"]
+    Source["Payment source<br/>or simulator"] --> BE
+    BE --> DB[("PostgreSQL")]
+    BE -->|"REST, 500 ms timeout,<br/>circuit breaker"| ML["ML service<br/>FastAPI + XGBoost"]
+```
+
+### How one payment is decided
+
+```mermaid
+sequenceDiagram
+    participant C as Client
+    participant B as Backend
+    participant R as Rule engine
+    participant M as ML service
+    participant D as PostgreSQL
+    C->>B: POST /api/transactions (JWT, Idempotency-Key)
+    B->>D: Has this key been used before?
+    alt same key, same request
+        B-->>C: 200 with the original result
+    else new request
+        B->>R: Score with the four rules
+        B->>M: Score the optional feature vector
+        Note over B,M: Slow or unavailable? Use rules only
+        B->>B: final score = max(rule score, ML score)
+        B->>D: Save payment, alert (if flagged) and audit row in one transaction
+        B-->>C: 201 with decision and reasons
+    end
+```
+
+### Scoring
+
+| Rule | Fires when | Weight |
+|---|---|---|
+| `HIGH_AMOUNT` | amount is 50,000 or more | 0.50 |
+| `VELOCITY` | 5 or more payments from the account in the last 60 seconds | 0.60 |
+| `FOREIGN_COUNTRY` | payment country differs from the account's home country | 0.35 |
+| `NEW_DEVICE` | the account has history but this device has not been seen before | 0.25 |
+
+Rule weights are added and capped at 1.0. The ML service returns a score rescaled so that the model's own decision threshold equals 0.5. The final score is the higher of the two.
+
+| Final score | Decision |
+|---|---|
+| below 0.40 | Approve |
+| 0.40 to below 0.80 | Review (alert created) |
+| 0.80 or more | Block (alert created) |
+
+A single weak signal on its own (for example a foreign country) is approved. Combinations are flagged. All thresholds are configurable in `application.properties`.
+
+## Tech stack
+
+| Layer | Technology |
+|---|---|
+| Backend | Java 25, Spring Boot 4.2, Spring Security (JWT), Spring Data JPA |
+| Database | PostgreSQL 17, Flyway migrations |
+| ML service | Python 3.12, FastAPI, XGBoost, scikit-learn |
+| Frontend | React, Vite, Tailwind CSS, Recharts |
+| Delivery | Docker Compose, nginx, GitHub Actions |
+| Tests | JUnit 5, Mockito, AssertJ, pytest |
+
+## Run it
+
+### With Docker (recommended)
+
+You need Docker with Compose v2.
+
+```bash
+git clone https://github.com/Sanjay09-dev/fraudguard.git
+cd fraudguard
+cp .env.example .env        # Windows PowerShell: Copy-Item .env.example .env
+```
+
+Edit `.env` and set `DB_PASSWORD` (letters and numbers) and `JWT_SECRET` (a random string of at least 32 characters, for example from `openssl rand -base64 48`). Then:
+
+```bash
+docker compose up --build -d
+docker compose ps           # wait until postgres, ml-service and backend are healthy
+```
+
+The first build takes several minutes. Create a user and open the dashboard:
+
+```bash
+curl -X POST http://localhost:8080/api/auth/register \
+  -H "Content-Type: application/json" \
+  -d '{"username":"demo","email":"demo@example.com","password":"YOUR_PASSWORD"}'
+```
+
+Open http://localhost:3000 and sign in. Stop everything with `docker compose down` (add `-v` to also delete the database).
+
+Only ports 3000 (dashboard) and 8080 (API) are published. The database and the ML service are reachable only inside the Docker network.
+
+### Generate demo traffic
+
+The simulator replays real rows from the public credit card fraud dataset through the API. Download `creditcard.csv` from [Kaggle (Credit Card Fraud Detection, ULB Machine Learning Group)](https://www.kaggle.com/datasets/mlg-ulb/creditcardfraud) into `ml-service/data/`. The file is not stored in this repository. Then:
+
+```bash
+cd ml-service
+python -m venv .venv
+source .venv/bin/activate   # Windows: .venv\Scripts\Activate.ps1
+pip install -r requirements.txt
+python simulate.py --user demo --password YOUR_PASSWORD
+```
+
+It sends 200 normal and 20 fraud rows. New alerts appear in the dashboard within seconds.
+
+### See the fallback work
+
+```bash
+docker compose stop ml-service
+python simulate.py --user demo --password YOUR_PASSWORD --normal 5 --fraud 5 --delay 0.2
+docker compose logs backend | grep -i circuit
+docker compose start ml-service
+```
+
+Every request still succeeds. The backend logs `ML circuit open ... using rules only`, and the affected transactions say `ML unavailable, rules only` in their reason. Without the model, the fraud rows are approved because the rules cannot see them. That gap is what the model fills.
+
+### For development (without Docker)
+
+```bash
+# Backend (needs a local PostgreSQL with a database named "fraudguard")
+cd backend
+export DB_PASSWORD=... JWT_SECRET=...
+./mvnw spring-boot:run
+
+# ML service
+cd ml-service && uvicorn app:app --port 8000
+
+# Frontend (proxies /api to the backend on port 8080)
+cd frontend && npm install && npm run dev      # http://localhost:5173
+```
+
+## API
+
+All API endpoints except `/api/auth/**` need `Authorization: Bearer <token>`. Tokens last 60 minutes.
+
+| Method and path | Purpose | Notes |
+|---|---|---|
+| `POST /api/auth/register` | Create a user (role `ANALYST`) | 201, or 409 if the username or email exists |
+| `POST /api/auth/login` | Get a JWT | 401 on wrong credentials |
+| `GET /api/me` | Current user and authorities | |
+| `POST /api/accounts` | Create an account with a home country | Any authenticated user; admin role is not required |
+| `GET /api/accounts` | List accounts | `page`, `size` (max 100) |
+| `POST /api/transactions` | Submit a payment and get a decision | Header `Idempotency-Key` required. 201 new, 200 replay, 409 key reused with a different request, 404 unknown account, 400 invalid |
+| `GET /api/transactions` | List payments, newest first | `accountId`, `decision`, `page`, `size` |
+| `GET /api/alerts` | List alerts with their transaction | `status` (`OPEN`, `CONFIRMED_FRAUD`, `FALSE_POSITIVE`), `page`, `size` |
+| `PATCH /api/alerts/{id}/resolve` | Analyst decision | Body `{"status":"CONFIRMED_FRAUD"}` or `FALSE_POSITIVE`. 409 if already reviewed |
+| `GET /api/stats` | Totals, decisions, alert outcomes, last 7 days | |
+
+Example payment:
+
+```bash
+curl -X POST http://localhost:8080/api/transactions \
+  -H "Authorization: Bearer $TOKEN" \
+  -H "Idempotency-Key: order-1001" \
+  -H "Content-Type: application/json" \
+  -d '{"accountId":1,"merchant":"Test","amount":80000.00,"currency":"INR","country":"US","deviceId":"dev-1"}'
+```
+
+```json
+{
+  "id": 12,
+  "accountId": 1,
+  "merchant": "Test",
+  "amount": 80000.00,
+  "currency": "INR",
+  "country": "US",
+  "deviceId": "dev-1",
+  "decision": "BLOCK",
+  "reason": "FOREIGN_COUNTRY (country US differs from home country IN); HIGH_AMOUNT (amount 80000 >= limit 50000)",
+  "score": 0.8500,
+  "mlScore": null,
+  "createdAt": "2026-11-23T10:07:22.761295Z"
+}
+```
+
+A payment may also carry an optional `features` object (`V1` to `V28` and `Amount`). When present, the backend asks the ML service to score it. See the note on the dataset below for why.
+
+## Machine-learning evaluation
+
+**Data.** The public [Credit Card Fraud Detection](https://www.kaggle.com/datasets/mlg-ulb/creditcardfraud) dataset: 284,807 card transactions by European cardholders, of which 492 (0.17%) are fraud. Its features `V1` to `V28` are anonymised PCA components, plus `Amount`. The `Time` column is dropped because it means nothing for a live payment.
+
+**Method.**
+
+- Stratified random split: 64% fit, 16% validation, 20% test. The test set is used once, for the numbers below.
+- The validation set is used for XGBoost's early stopping and to choose the probability threshold that maximises F1, so the test set never influences either.
+- Class imbalance is handled with class weights (logistic regression) and a moderate positive-class weight (XGBoost, square root of the imbalance ratio).
+- Accuracy is not reported, because predicting "legitimate" for everything scores 99.8% on this data.
+
+**Results on the held-out test set** (56,962 transactions, 98 of them fraud):
+
+| Model | PR-AUC | ROC-AUC | Precision | Recall | Caught | Missed | False alarms |
+|---|---|---|---|---|---|---|---|
+| Logistic regression (baseline) | 0.711 | 0.973 | 0.800 | 0.816 | 80 | 18 | 20 |
+| **XGBoost** | **0.802** | 0.977 | 0.796 | 0.837 | 82 | 16 | 21 |
+
+XGBoost ranks cases better (higher PR-AUC). At the chosen thresholds the two models catch almost the same number of frauds, so the practical gain is small. The saved metrics are in `ml-service/models/metrics.json`, and `ml-service/train.py` reproduces them.
+
+**Limits you should know about.**
+
+- Only 98 fraud cases are in the test set, so every number above is noisy. A change of a few cases moves recall by several points.
+- The split is random. A time-based split would be more realistic for payment data and would probably score lower.
+- One public dataset, and its features are anonymised. The model cannot see country or device, so the Java rules cover behaviour while the model scores the supplied feature vector. The simulator replays dataset rows to feed it.
+- Some simulator rows were part of the training data. The simulator is a demo and not an evaluation, so quote the table above and not the simulator output.
+- Probabilities are not calibrated. The score rescaling only anchors the model's threshold at 0.5.
+
+## Design decisions
+
+| Concern | How it is handled |
+|---|---|
+| Retried or duplicate requests | `Idempotency-Key` stored under a UNIQUE constraint. Concurrent duplicates return the winning result. Reusing a key with a different amount or account returns 409. |
+| ML service slow or down | 200 ms connect and 500 ms read timeouts. After 3 consecutive failures the client skips the call for 30 seconds. Decisions continue with rules only and the reason says so. Client errors (HTTP 4xx) do not open the circuit. |
+| Partial writes | The payment, its alert and its audit row are saved in one database transaction. The ML call happens before that transaction starts, so no transaction waits on the network. |
+| Money | `BigDecimal` in Java and `NUMERIC(14,2)` in PostgreSQL, never floating point. |
+| Traceability | `audit_log` records every decision and every analyst review. |
+| Security | BCrypt password hashes, stateless JWT, role checks on alerts, secrets read from environment variables, non-root containers, database and ML service not published. Page sizes are capped at 100. |
+| Schema changes | Flyway migrations. Hibernate only validates the schema, it never changes it. |
+
+The dashboard stores its token in `sessionStorage`, which is simple but readable by any script on the page. A production system would use an httpOnly cookie.
+
+## Tests and CI
+
+| Suite | Count | Command |
+|---|---|---|
+| Java unit tests (rules, scoring engine, ML client with timeout and circuit breaker) | 25 | `cd backend && ./mvnw test` |
+| Java integration tests against a real PostgreSQL | 8 | `./mvnw verify` (needs a database, see below) |
+| Python tests (scoring maths, API validation) | 9 | `cd ml-service && pip install -r requirements-dev.txt && pytest` |
+
+The integration tests cover registration and login, protected endpoints, input validation, idempotent retries, the alert review flow, the block rule, the velocity rule, and the stats query. Run them against a throwaway database:
+
+```bash
+docker run --rm -d --name fraudguard-testdb -e POSTGRES_PASSWORD=postgres \
+  -e POSTGRES_DB=fraudguard_test -p 5433:5432 postgres:17-alpine
+cd backend
+TEST_DB_URL=jdbc:postgresql://localhost:5433/fraudguard_test ./mvnw verify
+docker stop fraudguard-testdb
+```
+
+On Windows PowerShell, set the variable first with `$env:TEST_DB_URL = "jdbc:postgresql://localhost:5433/fraudguard_test"`.
+
+GitHub Actions runs four jobs on every push: backend unit and integration tests (with a PostgreSQL service container), ML service tests, frontend lint and build, and a build of all Docker images.
+
+## Configuration
+
+| Name | Where | Purpose |
+|---|---|---|
+| `DB_PASSWORD` | `.env` | PostgreSQL password |
+| `JWT_SECRET` | `.env` | Token signing key, at least 32 characters |
+| `SITE_ADDRESS` | `.env` | Public hostname for HTTPS (production file only) |
+| `fraud.*` | `backend/src/main/resources/application.properties` | Amount limit, velocity limit, review and block thresholds |
+| `ml.*` | same file | ML service address, timeouts, failure threshold, cool-down |
+
+## Project layout
+
+```
+fraudguard/
+  backend/        Spring Boot API: auth, account, transaction, alert, audit, rules, ml, stats
+  ml-service/     FastAPI scoring service, train.py, simulate.py, saved model, tests
+  frontend/       React dashboard and the nginx config used in the container
+  docs/           Screenshots
+  docker-compose.yml          Local stack
+  docker-compose.prod.yml     Adds Caddy for automatic HTTPS on a server
+  Caddyfile
+  .github/workflows/ci.yml
+```
+
+## Deploying to a server
+
+`docker-compose.prod.yml` adds a Caddy reverse proxy that obtains a free HTTPS certificate and removes the published API and dashboard ports, so Caddy is the only public entry point. On a Linux VM with Docker, set `SITE_ADDRESS` to the server's hostname in `.env`, open ports 80 and 443, and run:
+
+```bash
+docker compose -f docker-compose.yml -f docker-compose.prod.yml up -d --build
+```
+
+The application is not yet deployed to a public host. The production files above are ready for deployment once a server and DNS hostname are configured.
+
+## Known limitations and next steps
+
+- The amount limit assumes a single currency. Multi-currency payments would need conversion.
+- Analyst decisions are stored as labels, but retraining the model from them is not automated yet.
+- The final score is the maximum of the rule and model scores. A learned combination would be better.
+- The model evaluation needs a time-based split and cross-validation to be more convincing.
+- No API documentation endpoint (OpenAPI), rate limiting, or metrics (Prometheus) yet.
+- Images are built on the server. Building in CI and pushing to a registry would make deployments faster.
+
+## Author
+
+Built by Sanjay ([@Sanjay09-dev](https://github.com/Sanjay09-dev)).
