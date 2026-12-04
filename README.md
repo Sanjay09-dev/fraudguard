@@ -47,7 +47,7 @@ sequenceDiagram
         B-->>C: 200 with the original result
     else new request
         B->>R: Score with the four rules
-        B->>M: Score the optional feature vector
+        B->>M: Score optional feature vector (when supplied)
         Note over B,M: Slow or unavailable? Use rules only
         B->>B: final score = max(rule score, ML score)
         B->>D: Save payment, alert (if flagged) and audit row in one transaction
@@ -60,7 +60,7 @@ sequenceDiagram
 | Rule | Fires when | Weight |
 |---|---|---|
 | `HIGH_AMOUNT` | amount is 50,000 or more | 0.50 |
-| `VELOCITY` | 5 or more payments from the account in the last 60 seconds | 0.60 |
+| `VELOCITY` | 6th or later payment from the account within 60 seconds (5 prior payments already exist) | 0.60 |
 | `FOREIGN_COUNTRY` | payment country differs from the account's home country | 0.35 |
 | `NEW_DEVICE` | the account has history but this device has not been seen before | 0.25 |
 
@@ -91,25 +91,29 @@ A single weak signal on its own (for example a foreign country) is approved. Com
 
 You need Docker with Compose v2.
 
-```bash
+```powershell
 git clone https://github.com/Sanjay09-dev/fraudguard.git
 cd fraudguard
-cp .env.example .env        # Windows PowerShell: Copy-Item .env.example .env
+Copy-Item .env.example .env
 ```
 
 Edit `.env` and set `DB_PASSWORD` (letters and numbers) and `JWT_SECRET` (a random string of at least 32 characters, for example from `openssl rand -base64 48`). Then:
 
-```bash
+```powershell
 docker compose up --build -d
 docker compose ps           # wait until postgres, ml-service and backend are healthy
 ```
 
 The first build takes several minutes. Create a user and open the dashboard:
 
-```bash
-curl -X POST http://localhost:8080/api/auth/register \
-  -H "Content-Type: application/json" \
-  -d '{"username":"demo","email":"demo@example.com","password":"YOUR_PASSWORD"}'
+```powershell
+$registration = @{
+  username = "demo"
+  email = "demo@example.com"
+  password = "YOUR_PASSWORD"
+} | ConvertTo-Json
+Invoke-RestMethod -Method Post -Uri "http://localhost:8080/api/auth/register" `
+  -ContentType "application/json" -Body $registration
 ```
 
 Open http://localhost:3000 and sign in. Stop everything with `docker compose down` (add `-v` to also delete the database).
@@ -120,22 +124,26 @@ Only ports 3000 (dashboard) and 8080 (API) are published. The database and the M
 
 The simulator replays real rows from the public credit card fraud dataset through the API. Download `creditcard.csv` from [Kaggle (Credit Card Fraud Detection, ULB Machine Learning Group)](https://www.kaggle.com/datasets/mlg-ulb/creditcardfraud) into `ml-service/data/`. The file is not stored in this repository. Then:
 
-```bash
-cd ml-service
+```powershell
+Set-Location ml-service
+New-Item -ItemType Directory -Force data | Out-Null
 python -m venv .venv
-source .venv/bin/activate   # Windows: .venv\Scripts\Activate.ps1
+.\.venv\Scripts\Activate.ps1
 pip install -r requirements.txt
 python simulate.py --user demo --password YOUR_PASSWORD
 ```
 
 It sends 200 normal and 20 fraud rows. New alerts appear in the dashboard within seconds.
+On macOS or Linux, activate the environment with `source .venv/bin/activate`.
 
 ### See the fallback work
 
-```bash
+From the repository root, run:
+
+```powershell
 docker compose stop ml-service
-python simulate.py --user demo --password YOUR_PASSWORD --normal 5 --fraud 5 --delay 0.2
-docker compose logs backend | grep -i circuit
+.\ml-service\.venv\Scripts\python.exe .\ml-service\simulate.py --user demo --password YOUR_PASSWORD --normal 5 --fraud 5 --delay 0.2
+docker compose logs backend | Select-String -Pattern "circuit"
 docker compose start ml-service
 ```
 
@@ -143,17 +151,31 @@ Every request still succeeds. The backend logs `ML circuit open ... using rules 
 
 ### For development (without Docker)
 
-```bash
-# Backend (needs a local PostgreSQL with a database named "fraudguard")
-cd backend
-export DB_PASSWORD=... JWT_SECRET=...
-./mvnw spring-boot:run
+Start each service in a separate PowerShell terminal. The backend needs a local PostgreSQL database named `fraudguard`.
 
+```powershell
+# Backend
+Set-Location backend
+$env:DB_PASSWORD = "your-local-db-password"
+$env:JWT_SECRET = "your-local-secret-at-least-32-characters"
+.\mvnw.cmd spring-boot:run
+```
+
+```powershell
 # ML service
-cd ml-service && uvicorn app:app --port 8000
+Set-Location ml-service
+python -m venv .venv
+.\.venv\Scripts\Activate.ps1
+pip install -r requirements.txt
+uvicorn app:app --port 8000
+```
 
+```powershell
 # Frontend (proxies /api to the backend on port 8080)
-cd frontend && npm install && npm run dev      # http://localhost:5173
+Set-Location frontend
+npm ci
+npm run dev
+# http://localhost:5173
 ```
 
 ## API
@@ -162,25 +184,32 @@ All API endpoints except `/api/auth/**` need `Authorization: Bearer <token>`. To
 
 | Method and path | Purpose | Notes |
 |---|---|---|
-| `POST /api/auth/register` | Create a user (role `ANALYST`) | 201, or 409 if the username or email exists |
-| `POST /api/auth/login` | Get a JWT | 401 on wrong credentials |
+| `POST /api/auth/register` | Create a user (role `ANALYST`) | 201, 400 for invalid input, or 409 if the username or email exists |
+| `POST /api/auth/login` | Get a JWT | 200, 400 for invalid input, or 401 on wrong credentials |
 | `GET /api/me` | Current user and authorities | |
-| `POST /api/accounts` | Create an account with a home country | Any authenticated user; admin role is not required |
-| `GET /api/accounts` | List accounts | `page`, `size` (max 100) |
+| `POST /api/accounts` | Create an account with a home country | 201, 400 for invalid input, or 409 for a duplicate account number. Any authenticated user; admin role is not required |
+| `GET /api/accounts` | List accounts | `page` (default 0), `size` (default 20, max 100) |
 | `POST /api/transactions` | Submit a payment and get a decision | Header `Idempotency-Key` required. 201 new, 200 replay, 409 key reused with a different request, 404 unknown account, 400 invalid |
-| `GET /api/transactions` | List payments, newest first | `accountId`, `decision`, `page`, `size` |
-| `GET /api/alerts` | List alerts with their transaction | `status` (`OPEN`, `CONFIRMED_FRAUD`, `FALSE_POSITIVE`), `page`, `size` |
-| `PATCH /api/alerts/{id}/resolve` | Analyst decision | Body `{"status":"CONFIRMED_FRAUD"}` or `FALSE_POSITIVE`. 409 if already reviewed |
+| `GET /api/transactions` | List payments, newest first | `accountId`, `decision`, `page` (default 0), `size` (default 20, max 100) |
+| `GET /api/alerts` | List alerts with their transaction | Analyst or admin role. `status` (`OPEN`, `CONFIRMED_FRAUD`, `FALSE_POSITIVE`), `page` (default 0), `size` (default 20, max 100) |
+| `PATCH /api/alerts/{id}/resolve` | Record an analyst decision | Analyst or admin role. Body `{"status":"CONFIRMED_FRAUD"}` or `FALSE_POSITIVE`. 200 success, 400 invalid status, 404 unknown alert, 409 already reviewed |
 | `GET /api/stats` | Totals, decisions, alert outcomes, last 7 days | |
 
 Example payment:
 
-```bash
-curl -X POST http://localhost:8080/api/transactions \
-  -H "Authorization: Bearer $TOKEN" \
-  -H "Idempotency-Key: order-1001" \
-  -H "Content-Type: application/json" \
-  -d '{"accountId":1,"merchant":"Test","amount":80000.00,"currency":"INR","country":"US","deviceId":"dev-1"}'
+```powershell
+$token = "PASTE_JWT_FROM_LOGIN_HERE"
+$payment = @{
+  accountId = 1
+  merchant = "Test"
+  amount = 80000.00
+  currency = "INR"
+  country = "US"
+  deviceId = "dev-1"
+} | ConvertTo-Json
+Invoke-RestMethod -Method Post -Uri "http://localhost:8080/api/transactions" `
+  -Headers @{ Authorization = "Bearer $token"; "Idempotency-Key" = "order-1001" } `
+  -ContentType "application/json" -Body $payment
 ```
 
 ```json
@@ -217,8 +246,8 @@ A payment may also carry an optional `features` object (`V1` to `V28` and `Amoun
 
 | Model | PR-AUC | ROC-AUC | Precision | Recall | Caught | Missed | False alarms |
 |---|---|---|---|---|---|---|---|
-| Logistic regression (baseline) | 0.711 | 0.973 | 0.800 | 0.816 | 80 | 18 | 20 |
-| **XGBoost** | **0.802** | 0.977 | 0.796 | 0.837 | 82 | 16 | 21 |
+| Logistic regression (baseline) | 0.7106 | 0.9729 | 0.8000 | 0.8163 | 80 | 18 | 20 |
+| **XGBoost** | **0.8023** | 0.9769 | 0.7961 | 0.8367 | 82 | 16 | 21 |
 
 XGBoost ranks cases better (higher PR-AUC). At the chosen thresholds the two models catch almost the same number of frauds, so the practical gain is small. The saved metrics are in `ml-service/models/metrics.json`, and `ml-service/train.py` reproduces them.
 
@@ -248,21 +277,33 @@ The dashboard stores its token in `sessionStorage`, which is simple but readable
 
 | Suite | Count | Command |
 |---|---|---|
-| Java unit tests (rules, scoring engine, ML client with timeout and circuit breaker) | 25 | `cd backend && ./mvnw test` |
-| Java integration tests against a real PostgreSQL | 8 | `./mvnw verify` (needs a database, see below) |
-| Python tests (scoring maths, API validation) | 9 | `cd ml-service && pip install -r requirements-dev.txt && pytest` |
+| Java unit tests (rules, scoring engine, ML client with timeout and circuit breaker) | 25 | `.\mvnw.cmd test` (from `backend`) |
+| Java integration tests against a real PostgreSQL | 8 | `.\mvnw.cmd verify` (from `backend`; database setup below) |
+| Python tests (scoring maths, API validation) | 9 | `pytest` (from `ml-service`, after installing `requirements-dev.txt`) |
 
-The integration tests cover registration and login, protected endpoints, input validation, idempotent retries, the alert review flow, the block rule, the velocity rule, and the stats query. Run them against a throwaway database:
+Run the Python tests from PowerShell:
 
-```bash
-docker run --rm -d --name fraudguard-testdb -e POSTGRES_PASSWORD=postgres \
-  -e POSTGRES_DB=fraudguard_test -p 5433:5432 postgres:17-alpine
-cd backend
-TEST_DB_URL=jdbc:postgresql://localhost:5433/fraudguard_test ./mvnw verify
+```powershell
+Set-Location ml-service
+.\.venv\Scripts\Activate.ps1
+pip install -r requirements-dev.txt
+pytest
+```
+
+The integration tests cover registration and login, protected endpoints, input validation, idempotent retries, the alert review flow, the block rule, the velocity rule, and the stats query. In PowerShell, run these steps against a throwaway database:
+
+```powershell
+docker run --rm -d --name fraudguard-testdb -e POSTGRES_PASSWORD=postgres -e POSTGRES_DB=fraudguard_test -p 5433:5432 postgres:17-alpine
+Start-Sleep -Seconds 5
+Set-Location backend
+$env:TEST_DB_URL = "jdbc:postgresql://localhost:5433/fraudguard_test"
+$env:TEST_DB_USER = "postgres"
+$env:TEST_DB_PASSWORD = "postgres"
+.\mvnw.cmd -B verify
 docker stop fraudguard-testdb
 ```
 
-On Windows PowerShell, set the variable first with `$env:TEST_DB_URL = "jdbc:postgresql://localhost:5433/fraudguard_test"`.
+The integration-test profile defaults to this local URL and credentials if those environment variables are not set. Stop the throwaway container when verification finishes.
 
 GitHub Actions runs four jobs on every push: backend unit and integration tests (with a PostgreSQL service container), ML service tests, frontend lint and build, and a build of all Docker images.
 
@@ -294,7 +335,7 @@ fraudguard/
 
 `docker-compose.prod.yml` adds a Caddy reverse proxy that obtains a free HTTPS certificate and removes the published API and dashboard ports, so Caddy is the only public entry point. On a Linux VM with Docker, set `SITE_ADDRESS` to the server's hostname in `.env`, open ports 80 and 443, and run:
 
-```bash
+```powershell
 docker compose -f docker-compose.yml -f docker-compose.prod.yml up -d --build
 ```
 
