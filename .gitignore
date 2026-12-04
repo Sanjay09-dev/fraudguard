@@ -32,3 +32,5 @@ __pycache__/
 .env.*
 !.env.example
 .vscode/
+node_modules/
+target/
