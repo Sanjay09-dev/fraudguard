@@ -2,6 +2,11 @@ package com.fraudguard.backend.transaction;
 
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.*;
+import io.swagger.v3.oas.annotations.Operation;
+import io.swagger.v3.oas.annotations.Parameter;
+import io.swagger.v3.oas.annotations.security.SecurityRequirement;
+import io.swagger.v3.oas.annotations.responses.ApiResponse;
+import io.swagger.v3.oas.annotations.responses.ApiResponses;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.data.domain.Sort;
 import org.springframework.http.HttpStatus;
@@ -15,6 +20,7 @@ import java.util.Map;
 
 @RestController
 @RequestMapping("/api/transactions")
+@SecurityRequirement(name = "bearerAuth")
 public class TransactionController {
 
     public record CreateRequest(
@@ -40,7 +46,16 @@ public class TransactionController {
     }
 
     @PostMapping
+    @Operation(summary = "Submit a payment for fraud scoring")
+    @ApiResponses({
+            @ApiResponse(responseCode = "201", description = "New transaction scored"),
+            @ApiResponse(responseCode = "200", description = "Idempotent replay returned"),
+            @ApiResponse(responseCode = "400", description = "Invalid transaction or missing idempotency key"),
+            @ApiResponse(responseCode = "404", description = "Account not found"),
+            @ApiResponse(responseCode = "409", description = "Idempotency key reused for a different request")
+    })
     public ResponseEntity<TransactionResponse> create(
+            @Parameter(description = "Unique key used to safely retry this payment", required = true)
             @RequestHeader("Idempotency-Key") @NotBlank @Size(max = 64) String key,
             @Valid @RequestBody CreateRequest req) {
 
@@ -52,6 +67,8 @@ public class TransactionController {
     }
 
     @GetMapping
+    @Operation(summary = "List transactions")
+    @ApiResponse(responseCode = "200", description = "Page of transactions, newest first")
     public List<TransactionResponse> list(@RequestParam(required = false) Long accountId,
                                           @RequestParam(required = false) Decision decision,
                                           @RequestParam(defaultValue = "0") int page,

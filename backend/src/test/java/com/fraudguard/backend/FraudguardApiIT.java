@@ -135,6 +135,18 @@ class FraudguardApiIT {
     }
 
     @Test
+    void openApiDocsArePublicButTransactionApiRemainsProtected() {
+        ResponseEntity<Map<String, Object>> docs = call(
+                HttpMethod.GET, "/v3/api-docs", null, null, null, OBJECT);
+
+        assertThat(status(docs)).isEqualTo(200);
+        assertThat(((Map<?, ?>) docs.getBody().get("paths"))
+                .containsKey("/api/transactions")).isTrue();
+        assertThat(status(call(HttpMethod.GET, "/api/transactions", null, null, null, LIST)))
+                .isEqualTo(401);
+    }
+
+    @Test
     void badInputIsRejected() {
         Map<String, Object> shortPassword = Map.of("username", "it" + unique(),
                 "email", "short@example.com", "password", "short");
