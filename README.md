@@ -187,7 +187,7 @@ All API endpoints except `/api/auth/**` need `Authorization: Bearer <token>`. To
 | Method and path | Purpose | Notes |
 |---|---|---|
 | `POST /api/auth/register` | Create a user (role `ANALYST`) | 201, 400 for invalid input, or 409 if the username or email exists |
-| `POST /api/auth/login` | Get a JWT | 200, 400 for invalid input, or 401 on wrong credentials |
+| `POST /api/auth/login` | Get a JWT | 200, 400 for invalid input, 401 on wrong credentials, or 429 after five failures (`Retry-After` header) |
 | `GET /api/me` | Current user and authorities | |
 | `POST /api/accounts` | Create an account with a home country | 201, 400 for invalid input, or 409 for a duplicate account number. Any authenticated user; admin role is not required |
 | `GET /api/accounts` | List accounts | `page` (default 0), `size` (default 20, max 100) |
@@ -279,6 +279,7 @@ These chronological test results are lower in PR-AUC and recall for both models 
 | Money | `BigDecimal` in Java and `NUMERIC(14,2)` in PostgreSQL, never floating point. |
 | Traceability | `audit_log` records every decision and every analyst review. |
 | Security | BCrypt password hashes, stateless JWT, role checks on alerts, secrets read from environment variables, non-root containers, database and ML service not published. Page sizes are capped at 100. |
+| Login throttling | Five failed attempts per lower-cased username within 15 minutes; counters are in memory per application instance. A targeted attacker could lock a known username until the window expires. |
 | Schema changes | Flyway migrations. Hibernate only validates the schema, it never changes it. |
 
 The dashboard stores its token in `sessionStorage`, which is simple but readable by any script on the page. A production system would use an httpOnly cookie.
@@ -287,8 +288,8 @@ The dashboard stores its token in `sessionStorage`, which is simple but readable
 
 | Suite | Count | Command |
 |---|---|---|
-| Java unit tests (rules, scoring engine, ML client with timeout and circuit breaker) | 25 | `.\mvnw.cmd test` (from `backend`) |
-| Java integration tests against a real PostgreSQL | 9 | `.\mvnw.cmd verify` (from `backend`; database setup below) |
+| Java unit tests (rules, scoring engine, ML client with timeout and circuit breaker, login limiter) | 29 | `.\mvnw.cmd test` (from `backend`) |
+| Java integration tests against a real PostgreSQL | 10 | `.\mvnw.cmd verify` (from `backend`; database setup below) |
 | Python tests (scoring maths, API validation, chronological split) | 10 | `pytest` (from `ml-service`, after installing `requirements-dev.txt`) |
 
 Run the Python tests from PowerShell:
@@ -300,7 +301,7 @@ pip install -r requirements-dev.txt
 pytest
 ```
 
-The integration tests cover registration and login, protected endpoints, input validation, idempotent retries, the alert review flow, the block rule, the velocity rule, and the stats query. In PowerShell, run these steps against a throwaway database:
+The integration tests cover registration and login throttling, protected endpoints, input validation, idempotent retries, the alert review flow, the block rule, the velocity rule, and the stats query. In PowerShell, run these steps against a throwaway database:
 
 ```powershell
 docker run --rm -d --name fraudguard-testdb -e POSTGRES_PASSWORD=postgres -e POSTGRES_DB=fraudguard_test -p 5433:5432 postgres:17-alpine
@@ -324,6 +325,7 @@ GitHub Actions runs four jobs on every push: backend unit and integration tests 
 | `DB_PASSWORD` | `.env` | PostgreSQL password |
 | `JWT_SECRET` | `.env` | Token signing key, at least 32 characters |
 | `SITE_ADDRESS` | `.env` | Public hostname for HTTPS (production file only) |
+| `app.auth.login-rate-limit.*` | `backend/src/main/resources/application.properties` | Failed-login limit, lock window, cleanup interval |
 | `fraud.*` | `backend/src/main/resources/application.properties` | Amount limit, velocity limit, review and block thresholds |
 | `ml.*` | same file | ML service address, timeouts, failure threshold, cool-down |
 
