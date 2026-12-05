@@ -180,6 +180,8 @@ npm run dev
 
 ## API
 
+Interactive API documentation is available at [http://localhost:8080/swagger-ui.html](http://localhost:8080/swagger-ui.html) after starting the stack. Use **Authorize** to enter a JWT for protected endpoints.
+
 All API endpoints except `/api/auth/**` need `Authorization: Bearer <token>`. Tokens last 60 minutes.
 
 | Method and path | Purpose | Notes |
@@ -286,8 +288,8 @@ The dashboard stores its token in `sessionStorage`, which is simple but readable
 | Suite | Count | Command |
 |---|---|---|
 | Java unit tests (rules, scoring engine, ML client with timeout and circuit breaker) | 25 | `.\mvnw.cmd test` (from `backend`) |
-| Java integration tests against a real PostgreSQL | 8 | `.\mvnw.cmd verify` (from `backend`; database setup below) |
-| Python tests (scoring maths, API validation) | 9 | `pytest` (from `ml-service`, after installing `requirements-dev.txt`) |
+| Java integration tests against a real PostgreSQL | 9 | `.\mvnw.cmd verify` (from `backend`; database setup below) |
+| Python tests (scoring maths, API validation, chronological split) | 10 | `pytest` (from `ml-service`, after installing `requirements-dev.txt`) |
 
 Run the Python tests from PowerShell:
 
