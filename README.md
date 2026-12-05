@@ -104,7 +104,18 @@ docker compose up --build -d
 docker compose ps           # wait until postgres, ml-service and backend are healthy
 ```
 
-The first build takes several minutes. Create a user and open the dashboard:
+The first build takes several minutes.
+
+#### Startup and login troubleshooting
+
+| What you see | Meaning | Fix |
+|---|---|---|
+| `401` when logging in | The username is not registered, or the password does not match | Register a new user with the command below. |
+| `429` when logging in | Five failed attempts for that username triggered the 15-minute in-memory throttle | Wait for the window to expire, or run `docker compose restart backend` to clear the in-memory lockout. |
+| Connection refused | The stack is not running, or the backend is not ready | Run `docker compose up -d`, then wait until `docker compose ps` shows the backend as healthy. |
+| `409 "Username already taken"` when registering | That username is already registered; registration does not replace its password | Sign in with the existing account, or register with a different username and email. |
+
+If you do not already have a user, register one:
 
 ```powershell
 $registration = @{
