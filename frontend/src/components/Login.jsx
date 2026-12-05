@@ -33,9 +33,11 @@ export default function Login({ onLogin }) {
       onLogin()
     } catch (err) {
       setError(
-        err.status === 401
-          ? "That username and password don't match. Check them and try again."
-          : "Can't reach the server. Check that the backend is running on port 8080.",
+        err.status === 429
+          ? 'Too many attempts. Try again in a few minutes.'
+          : err.status === 401
+            ? "That username and password don't match. Check them and try again."
+            : "Can't reach the server. Check that the backend is running on port 8080.",
       )
     } finally {
       setBusy(false)
