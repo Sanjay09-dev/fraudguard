@@ -269,6 +269,13 @@ These chronological test results are lower in PR-AUC and recall for both models 
 - Some simulator rows were part of the training data. The simulator is a demo and not an evaluation, so quote the table above and not the simulator output.
 - Probabilities are not calibrated. The score rescaling only anchors the model's threshold at 0.5.
 
+## Performance
+
+The local k6 payment load test and its measured results are documented in
+[docs/performance.md](docs/performance.md). It exercises rules-only and
+ML-enabled requests, with initial regression thresholds; these measurements
+are not a production capacity guarantee.
+
 ## Design decisions
 
 | Concern | How it is handled |

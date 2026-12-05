@@ -4,7 +4,9 @@ import { Rate, Trend } from 'k6/metrics'
 
 const BASE_URL = __ENV.BASE_URL || 'http://host.docker.internal:8080'
 const WITH_FEATURES = __ENV.WITH_FEATURES === 'true'
-const FEATURE_VECTORS = JSON.parse(open('/scripts/sample-features.json')).vectors
+const FEATURE_VECTORS = WITH_FEATURES
+  ? JSON.parse(open('/scripts/sample-features.json')).vectors
+  : []
 const paymentLatency = new Trend('payment_latency_ms')
 const paymentErrors = new Rate('payment_error_rate')
 
@@ -22,10 +24,14 @@ export const options = {
         { target: 10, duration: '30s' },
         { target: 15, duration: '30s' },
       ],
-      gracefulRampDown: '10s',
+      gracefulStop: '10s',
     },
   },
   summaryTrendStats: ['p(50)', 'p(95)', 'p(99)'],
+  thresholds: {
+    payment_error_rate: ['rate<0.01'],
+    payment_latency_ms: ['p(95)<100', 'p(99)<200'],
+  },
 }
 
 function requestHeaders(token, idempotencyKey) {
