@@ -128,6 +128,26 @@ class FraudguardApiIT {
     }
 
     @Test
+    void loginReturnsRetryAfterAfterFiveFailedAttempts() {
+        String username = "it" + unique();
+        Map<String, Object> user = Map.of(
+                "username", username, "email", username + "@example.com", "password", PASSWORD);
+        assertThat(status(call(HttpMethod.POST, "/api/auth/register", null, null, user, OBJECT)))
+                .isEqualTo(201);
+
+        for (int attempt = 0; attempt < 5; attempt++) {
+            ResponseEntity<Map<String, Object>> failed = call(HttpMethod.POST, "/api/auth/login",
+                    null, null, Map.of("username", username, "password", "wrong-password"), OBJECT);
+            assertThat(status(failed)).isEqualTo(401);
+        }
+
+        ResponseEntity<Map<String, Object>> blocked = call(HttpMethod.POST, "/api/auth/login",
+                null, null, Map.of("username", username, "password", PASSWORD), OBJECT);
+        assertThat(status(blocked)).isEqualTo(429);
+        assertThat(blocked.getHeaders().getFirst("Retry-After")).isNotBlank();
+    }
+
+    @Test
     void protectedEndpointsNeedAToken() {
         assertThat(status(call(HttpMethod.GET, "/api/transactions", null, null, null, LIST))).isEqualTo(401);
         assertThat(status(call(HttpMethod.GET, "/api/alerts", null, null, null, LIST))).isEqualTo(401);
