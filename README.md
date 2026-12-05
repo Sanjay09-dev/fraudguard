@@ -233,28 +233,36 @@ A payment may also carry an optional `features` object (`V1` to `V28` and `Amoun
 
 ## Machine-learning evaluation
 
-**Data.** The public [Credit Card Fraud Detection](https://www.kaggle.com/datasets/mlg-ulb/creditcardfraud) dataset: 284,807 card transactions by European cardholders, of which 492 (0.17%) are fraud. Its features `V1` to `V28` are anonymised PCA components, plus `Amount`. The `Time` column is dropped because it means nothing for a live payment.
+**Data.** The public [Credit Card Fraud Detection](https://www.kaggle.com/datasets/mlg-ulb/creditcardfraud) dataset: 284,807 card transactions by European cardholders, of which 492 (0.17%) are fraud. Its features `V1` to `V28` are anonymised PCA components, plus `Amount`. `Time` is used only to order rows for evaluation; it is not a model feature.
 
 **Method.**
 
-- Stratified random split: 64% fit, 16% validation, 20% test. The test set is used once, for the numbers below.
-- The validation set is used for XGBoost's early stopping and to choose the probability threshold that maximises F1, so the test set never influences either.
+- Rows are sorted by `Time` and split once: first 70% for fitting, next 15% for validation, last 15% for test. The final test window is used once for the numbers below.
+- Validation is used for XGBoost early stopping and to choose each model's F1-maximising probability threshold; the test window does not influence either.
+- Five expanding-window `TimeSeriesSplit` folds run over the fit and validation portion. Each fold chooses its own threshold using that fold's validation window. The table reports the mean and sample standard deviation across folds.
 - Class imbalance is handled with class weights (logistic regression) and a moderate positive-class weight (XGBoost, square root of the imbalance ratio).
 - Accuracy is not reported, because predicting "legitimate" for everything scores 99.8% on this data.
 
-**Results on the held-out test set** (56,962 transactions, 98 of them fraud):
+**Results on the final chronological test set** (42,722 transactions, 52 of them fraud):
 
 | Model | PR-AUC | ROC-AUC | Precision | Recall | Caught | Missed | False alarms |
 |---|---|---|---|---|---|---|---|
-| Logistic regression (baseline) | 0.7106 | 0.9729 | 0.8000 | 0.8163 | 80 | 18 | 20 |
-| **XGBoost** | **0.8023** | 0.9769 | 0.7961 | 0.8367 | 82 | 16 | 21 |
+| Logistic regression (baseline) | 0.7082 | 0.9765 | 0.9429 | 0.6346 | 33 | 19 | 2 |
+| **XGBoost** | **0.7551** | 0.9429 | 0.7959 | 0.7500 | 39 | 13 | 10 |
 
-XGBoost ranks cases better (higher PR-AUC). At the chosen thresholds the two models catch almost the same number of frauds, so the practical gain is small. The saved metrics are in `ml-service/models/metrics.json`, and `ml-service/train.py` reproduces them.
+**Five-fold time-series cross-validation** (mean ± sample standard deviation at each fold's own validation-selected threshold):
+
+| Model | PR-AUC | Precision | Recall |
+|---|---:|---:|---:|
+| Logistic regression | 0.7658 ± 0.0734 | 0.8510 ± 0.0622 | 0.7202 ± 0.0551 |
+| XGBoost | 0.7943 ± 0.0545 | 0.9032 ± 0.0697 | 0.7841 ± 0.0534 |
+
+These chronological test results are lower in PR-AUC and recall for both models than the previous random-split evaluation. The new protocol better reflects evaluating on later transactions. The saved metrics are in `ml-service/models/metrics.json`, and `ml-service/train.py` reproduces them.
 
 **Limits you should know about.**
 
-- Only 98 fraud cases are in the test set, so every number above is noisy. A change of a few cases moves recall by several points.
-- The split is random. A time-based split would be more realistic for payment data and would probably score lower.
+- Only 52 fraud cases are in the test set, so every number above is noisy. A change of a few cases moves recall by several points.
+- This is one chronological split of one public dataset; it does not establish performance across other time periods or institutions.
 - One public dataset, and its features are anonymised. The model cannot see country or device, so the Java rules cover behaviour while the model scores the supplied feature vector. The simulator replays dataset rows to feed it.
 - Some simulator rows were part of the training data. The simulator is a demo and not an evaluation, so quote the table above and not the simulator output.
 - Probabilities are not calibrated. The score rescaling only anchors the model's threshold at 0.5.
