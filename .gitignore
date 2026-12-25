@@ -34,3 +34,5 @@ __pycache__/
 .vscode/
 node_modules/
 target/
+/loadtest/sample-features.json
+.tsupgrader/

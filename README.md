@@ -104,7 +104,18 @@ docker compose up --build -d
 docker compose ps           # wait until postgres, ml-service and backend are healthy
 ```
 
-The first build takes several minutes. Create a user and open the dashboard:
+The first build takes several minutes.
+
+#### Startup and login troubleshooting
+
+| What you see | Meaning | Fix |
+|---|---|---|
+| `401` when logging in | The username is not registered, or the password does not match | Register a new user with the command below. |
+| `429` when logging in | Five failed attempts for that username triggered the 15-minute in-memory throttle | Wait for the window to expire, or run `docker compose restart backend` to clear the in-memory lockout. |
+| Connection refused | The stack is not running, or the backend is not ready | Run `docker compose up -d`, then wait until `docker compose ps` shows the backend as healthy. |
+| `409 "Username already taken"` when registering | That username is already registered; registration does not replace its password | Sign in with the existing account, or register with a different username and email. |
+
+If you do not already have a user, register one:
 
 ```powershell
 $registration = @{
@@ -180,16 +191,18 @@ npm run dev
 
 ## API
 
+Interactive API documentation is available at [http://localhost:8080/swagger-ui.html](http://localhost:8080/swagger-ui.html) after starting the stack. Use **Authorize** to enter a JWT for protected endpoints.
+
 All API endpoints except `/api/auth/**` need `Authorization: Bearer <token>`. Tokens last 60 minutes.
 
 | Method and path | Purpose | Notes |
 |---|---|---|
 | `POST /api/auth/register` | Create a user (role `ANALYST`) | 201, 400 for invalid input, or 409 if the username or email exists |
-| `POST /api/auth/login` | Get a JWT | 200, 400 for invalid input, or 401 on wrong credentials |
+| `POST /api/auth/login` | Get a JWT | 200, 400 for invalid input, 401 on wrong credentials, or 429 after five failures (`Retry-After` header) |
 | `GET /api/me` | Current user and authorities | |
 | `POST /api/accounts` | Create an account with a home country | 201, 400 for invalid input, or 409 for a duplicate account number. Any authenticated user; admin role is not required |
 | `GET /api/accounts` | List accounts | `page` (default 0), `size` (default 20, max 100) |
-| `POST /api/transactions` | Submit a payment and get a decision | Header `Idempotency-Key` required. 201 new, 200 replay, 409 key reused with a different request, 404 unknown account, 400 invalid |
+| `POST /api/transactions` | Submit a payment and get a decision | Header `Idempotency-Key` required. 201 new, 200 replay, 409 key reused with a different request (SHA-256 fingerprint over account, merchant, normalized amount, currency, country, deviceId, and sorted features; legacy rows without a stored hash fall back to account + amount), 404 unknown account, 400 invalid |
 | `GET /api/transactions` | List payments, newest first | `accountId`, `decision`, `page` (default 0), `size` (default 20, max 100) |
 | `GET /api/alerts` | List alerts with their transaction | Analyst or admin role. `status` (`OPEN`, `CONFIRMED_FRAUD`, `FALSE_POSITIVE`), `page` (default 0), `size` (default 20, max 100) |
 | `PATCH /api/alerts/{id}/resolve` | Record an analyst decision | Analyst or admin role. Body `{"status":"CONFIRMED_FRAUD"}` or `FALSE_POSITIVE`. 200 success, 400 invalid status, 404 unknown alert, 409 already reviewed |
@@ -233,31 +246,46 @@ A payment may also carry an optional `features` object (`V1` to `V28` and `Amoun
 
 ## Machine-learning evaluation
 
-**Data.** The public [Credit Card Fraud Detection](https://www.kaggle.com/datasets/mlg-ulb/creditcardfraud) dataset: 284,807 card transactions by European cardholders, of which 492 (0.17%) are fraud. Its features `V1` to `V28` are anonymised PCA components, plus `Amount`. The `Time` column is dropped because it means nothing for a live payment.
+**Data.** The public [Credit Card Fraud Detection](https://www.kaggle.com/datasets/mlg-ulb/creditcardfraud) dataset: 284,807 card transactions by European cardholders, of which 492 (0.17%) are fraud. Its features `V1` to `V28` are anonymised PCA components, plus `Amount`. `Time` is used only to order rows for evaluation; it is not a model feature.
 
 **Method.**
 
-- Stratified random split: 64% fit, 16% validation, 20% test. The test set is used once, for the numbers below.
-- The validation set is used for XGBoost's early stopping and to choose the probability threshold that maximises F1, so the test set never influences either.
+- Rows are sorted by `Time` and split once: first 70% for fitting, next 15% for validation, last 15% for test. The final test window is used once for the numbers below.
+- Validation is used for XGBoost early stopping and to choose each model's F1-maximising probability threshold; the test window does not influence either.
+- Five expanding-window `TimeSeriesSplit` folds run over the fit and validation portion. Each fold chooses its own threshold using that fold's validation window. The table reports the mean and sample standard deviation across folds.
 - Class imbalance is handled with class weights (logistic regression) and a moderate positive-class weight (XGBoost, square root of the imbalance ratio).
 - Accuracy is not reported, because predicting "legitimate" for everything scores 99.8% on this data.
 
-**Results on the held-out test set** (56,962 transactions, 98 of them fraud):
+**Results on the final chronological test set** (42,722 transactions, 52 of them fraud):
 
 | Model | PR-AUC | ROC-AUC | Precision | Recall | Caught | Missed | False alarms |
 |---|---|---|---|---|---|---|---|
-| Logistic regression (baseline) | 0.7106 | 0.9729 | 0.8000 | 0.8163 | 80 | 18 | 20 |
-| **XGBoost** | **0.8023** | 0.9769 | 0.7961 | 0.8367 | 82 | 16 | 21 |
+| Logistic regression (baseline) | 0.7082 | 0.9765 | 0.9429 | 0.6346 | 33 | 19 | 2 |
+| **XGBoost** | **0.7551** | 0.9429 | 0.7959 | 0.7500 | 39 | 13 | 10 |
 
-XGBoost ranks cases better (higher PR-AUC). At the chosen thresholds the two models catch almost the same number of frauds, so the practical gain is small. The saved metrics are in `ml-service/models/metrics.json`, and `ml-service/train.py` reproduces them.
+**Five-fold time-series cross-validation** (mean ± sample standard deviation at each fold's own validation-selected threshold):
+
+| Model | PR-AUC | Precision | Recall |
+|---|---:|---:|---:|
+| Logistic regression | 0.7658 ± 0.0734 | 0.8510 ± 0.0622 | 0.7202 ± 0.0551 |
+| XGBoost | 0.7943 ± 0.0545 | 0.9032 ± 0.0697 | 0.7841 ± 0.0534 |
+
+These chronological test results are lower in PR-AUC and recall for both models than the previous random-split evaluation. The new protocol better reflects evaluating on later transactions. The saved metrics are in `ml-service/models/metrics.json`, and `ml-service/train.py` reproduces them.
 
 **Limits you should know about.**
 
-- Only 98 fraud cases are in the test set, so every number above is noisy. A change of a few cases moves recall by several points.
-- The split is random. A time-based split would be more realistic for payment data and would probably score lower.
+- Only 52 fraud cases are in the test set, so every number above is noisy. A change of a few cases moves recall by several points.
+- This is one chronological split of one public dataset; it does not establish performance across other time periods or institutions.
 - One public dataset, and its features are anonymised. The model cannot see country or device, so the Java rules cover behaviour while the model scores the supplied feature vector. The simulator replays dataset rows to feed it.
 - Some simulator rows were part of the training data. The simulator is a demo and not an evaluation, so quote the table above and not the simulator output.
 - Probabilities are not calibrated. The score rescaling only anchors the model's threshold at 0.5.
+
+## Performance
+
+The local k6 payment load test and its measured results are documented in
+[docs/performance.md](docs/performance.md). It exercises rules-only and
+ML-enabled requests, with initial regression thresholds; these measurements
+are not a production capacity guarantee.
 
 ## Design decisions
 
@@ -269,6 +297,7 @@ XGBoost ranks cases better (higher PR-AUC). At the chosen thresholds the two mod
 | Money | `BigDecimal` in Java and `NUMERIC(14,2)` in PostgreSQL, never floating point. |
 | Traceability | `audit_log` records every decision and every analyst review. |
 | Security | BCrypt password hashes, stateless JWT, role checks on alerts, secrets read from environment variables, non-root containers, database and ML service not published. Page sizes are capped at 100. |
+| Login throttling | Five failed attempts per lower-cased username within 15 minutes; counters are in memory per application instance. A targeted attacker could lock a known username until the window expires. |
 | Schema changes | Flyway migrations. Hibernate only validates the schema, it never changes it. |
 
 The dashboard stores its token in `sessionStorage`, which is simple but readable by any script on the page. A production system would use an httpOnly cookie.
@@ -277,9 +306,9 @@ The dashboard stores its token in `sessionStorage`, which is simple but readable
 
 | Suite | Count | Command |
 |---|---|---|
-| Java unit tests (rules, scoring engine, ML client with timeout and circuit breaker) | 25 | `.\mvnw.cmd test` (from `backend`) |
-| Java integration tests against a real PostgreSQL | 8 | `.\mvnw.cmd verify` (from `backend`; database setup below) |
-| Python tests (scoring maths, API validation) | 9 | `pytest` (from `ml-service`, after installing `requirements-dev.txt`) |
+| Java unit tests (rules, scoring engine, ML client with timeout and circuit breaker, login limiter) | 29 | `.\mvnw.cmd test` (from `backend`) |
+| Java integration tests against a real PostgreSQL | 10 | `.\mvnw.cmd verify` (from `backend`; database setup below) |
+| Python tests (scoring maths, API validation, chronological split) | 10 | `pytest` (from `ml-service`, after installing `requirements-dev.txt`) |
 
 Run the Python tests from PowerShell:
 
@@ -290,7 +319,7 @@ pip install -r requirements-dev.txt
 pytest
 ```
 
-The integration tests cover registration and login, protected endpoints, input validation, idempotent retries, the alert review flow, the block rule, the velocity rule, and the stats query. In PowerShell, run these steps against a throwaway database:
+The integration tests cover registration and login throttling, protected endpoints, input validation, idempotent retries, the alert review flow, the block rule, the velocity rule, and the stats query. In PowerShell, run these steps against a throwaway database:
 
 ```powershell
 docker run --rm -d --name fraudguard-testdb -e POSTGRES_PASSWORD=postgres -e POSTGRES_DB=fraudguard_test -p 5433:5432 postgres:17-alpine
@@ -314,6 +343,7 @@ GitHub Actions runs four jobs on every push: backend unit and integration tests 
 | `DB_PASSWORD` | `.env` | PostgreSQL password |
 | `JWT_SECRET` | `.env` | Token signing key, at least 32 characters |
 | `SITE_ADDRESS` | `.env` | Public hostname for HTTPS (production file only) |
+| `app.auth.login-rate-limit.*` | `backend/src/main/resources/application.properties` | Failed-login limit, lock window, cleanup interval |
 | `fraud.*` | `backend/src/main/resources/application.properties` | Amount limit, velocity limit, review and block thresholds |
 | `ml.*` | same file | ML service address, timeouts, failure threshold, cool-down |
 

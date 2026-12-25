@@ -2,28 +2,166 @@
   "dataset": {
     "rows": 284807,
     "fraud": 492,
-    "test_fraud": 98
+    "splits": {
+      "fit": {
+        "rows": 199364,
+        "fraud": 384
+      },
+      "validation": {
+        "rows": 42721,
+        "fraud": 56
+      },
+      "test": {
+        "rows": 42722,
+        "fraud": 52
+      }
+    }
   },
   "logistic_regression": {
-    "pr_auc": 0.7106,
-    "roc_auc": 0.9729,
+    "pr_auc": 0.7082,
+    "roc_auc": 0.9765,
     "threshold": 1.0,
-    "precision": 0.8,
-    "recall": 0.8163,
-    "true_positives": 80,
-    "false_positives": 20,
-    "false_negatives": 18,
-    "true_negatives": 56844
+    "precision": 0.9429,
+    "recall": 0.6346,
+    "true_positives": 33,
+    "false_positives": 2,
+    "false_negatives": 19,
+    "true_negatives": 42668
   },
   "xgboost": {
-    "pr_auc": 0.8023,
-    "roc_auc": 0.9769,
-    "threshold": 0.6524,
-    "precision": 0.7961,
-    "recall": 0.8367,
-    "true_positives": 82,
-    "false_positives": 21,
-    "false_negatives": 16,
-    "true_negatives": 56843
+    "pr_auc": 0.7551,
+    "roc_auc": 0.9429,
+    "threshold": 0.2687,
+    "precision": 0.7959,
+    "recall": 0.75,
+    "true_positives": 39,
+    "false_positives": 10,
+    "false_negatives": 13,
+    "true_negatives": 42660
+  },
+  "time_series_cv": {
+    "splits": 5,
+    "data": "fit_plus_validation",
+    "threshold_selection": "F1 maximised on each fold validation window",
+    "models": {
+      "logistic_regression": {
+        "folds": [
+          {
+            "fold": 1,
+            "validation_rows": 40347,
+            "validation_fraud": 91,
+            "pr_auc": 0.7564,
+            "precision": 0.7647,
+            "recall": 0.7143,
+            "threshold": 0.9983
+          },
+          {
+            "fold": 2,
+            "validation_rows": 40347,
+            "validation_fraud": 53,
+            "pr_auc": 0.679,
+            "precision": 0.8974,
+            "recall": 0.6604,
+            "threshold": 0.9997
+          },
+          {
+            "fold": 3,
+            "validation_rows": 40347,
+            "validation_fraud": 107,
+            "pr_auc": 0.8489,
+            "precision": 0.8763,
+            "recall": 0.7944,
+            "threshold": 1.0
+          },
+          {
+            "fold": 4,
+            "validation_rows": 40347,
+            "validation_fraud": 31,
+            "pr_auc": 0.7134,
+            "precision": 0.8077,
+            "recall": 0.6774,
+            "threshold": 1.0
+          },
+          {
+            "fold": 5,
+            "validation_rows": 40347,
+            "validation_fraud": 53,
+            "pr_auc": 0.8313,
+            "precision": 0.9091,
+            "recall": 0.7547,
+            "threshold": 1.0
+          }
+        ],
+        "mean": {
+          "pr_auc": 0.7658,
+          "precision": 0.851,
+          "recall": 0.7202
+        },
+        "standard_deviation": {
+          "pr_auc": 0.0734,
+          "precision": 0.0622,
+          "recall": 0.0551
+        }
+      },
+      "xgboost": {
+        "folds": [
+          {
+            "fold": 1,
+            "validation_rows": 40347,
+            "validation_fraud": 91,
+            "pr_auc": 0.7897,
+            "precision": 0.9452,
+            "recall": 0.7582,
+            "threshold": 0.4415
+          },
+          {
+            "fold": 2,
+            "validation_rows": 40347,
+            "validation_fraud": 53,
+            "pr_auc": 0.7513,
+            "precision": 0.8889,
+            "recall": 0.7547,
+            "threshold": 0.3004
+          },
+          {
+            "fold": 3,
+            "validation_rows": 40347,
+            "validation_fraud": 107,
+            "pr_auc": 0.8648,
+            "precision": 0.8545,
+            "recall": 0.8785,
+            "threshold": 0.2257
+          },
+          {
+            "fold": 4,
+            "validation_rows": 40347,
+            "validation_fraud": 31,
+            "pr_auc": 0.7341,
+            "precision": 0.8276,
+            "recall": 0.7742,
+            "threshold": 0.6835
+          },
+          {
+            "fold": 5,
+            "validation_rows": 40347,
+            "validation_fraud": 53,
+            "pr_auc": 0.8318,
+            "precision": 1.0,
+            "recall": 0.7547,
+            "threshold": 0.9085
+          }
+        ],
+        "mean": {
+          "pr_auc": 0.7943,
+          "precision": 0.9032,
+          "recall": 0.7841
+        },
+        "standard_deviation": {
+          "pr_auc": 0.0545,
+          "precision": 0.0697,
+          "recall": 0.0534
+        }
+      }
+    }
   }
 }

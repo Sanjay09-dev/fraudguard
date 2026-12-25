@@ -128,10 +128,42 @@ class FraudguardApiIT {
     }
 
     @Test
+    void loginReturnsRetryAfterAfterFiveFailedAttempts() {
+        String username = "it" + unique();
+        Map<String, Object> user = Map.of(
+                "username", username, "email", username + "@example.com", "password", PASSWORD);
+        assertThat(status(call(HttpMethod.POST, "/api/auth/register", null, null, user, OBJECT)))
+                .isEqualTo(201);
+
+        for (int attempt = 0; attempt < 5; attempt++) {
+            ResponseEntity<Map<String, Object>> failed = call(HttpMethod.POST, "/api/auth/login",
+                    null, null, Map.of("username", username, "password", "wrong-password"), OBJECT);
+            assertThat(status(failed)).isEqualTo(401);
+        }
+
+        ResponseEntity<Map<String, Object>> blocked = call(HttpMethod.POST, "/api/auth/login",
+                null, null, Map.of("username", username, "password", PASSWORD), OBJECT);
+        assertThat(status(blocked)).isEqualTo(429);
+        assertThat(blocked.getHeaders().getFirst("Retry-After")).isNotBlank();
+    }
+
+    @Test
     void protectedEndpointsNeedAToken() {
         assertThat(status(call(HttpMethod.GET, "/api/transactions", null, null, null, LIST))).isEqualTo(401);
         assertThat(status(call(HttpMethod.GET, "/api/alerts", null, null, null, LIST))).isEqualTo(401);
         assertThat(status(call(HttpMethod.GET, "/api/stats", null, null, null, OBJECT))).isEqualTo(401);
+    }
+
+    @Test
+    void openApiDocsArePublicButTransactionApiRemainsProtected() {
+        ResponseEntity<Map<String, Object>> docs = call(
+                HttpMethod.GET, "/v3/api-docs", null, null, null, OBJECT);
+
+        assertThat(status(docs)).isEqualTo(200);
+        assertThat(((Map<?, ?>) docs.getBody().get("paths"))
+                .containsKey("/api/transactions")).isTrue();
+        assertThat(status(call(HttpMethod.GET, "/api/transactions", null, null, null, LIST)))
+                .isEqualTo(401);
     }
 
     @Test
@@ -165,6 +197,22 @@ class FraudguardApiIT {
         assertThat(id(retry.getBody())).isEqualTo(id(first.getBody()));
 
         assertThat(status(pay(token, key, payment(account, "9999.00", "IN", "dev-1")))).isEqualTo(409);
+
+        // Changed merchant, country, deviceId, or features with the same key must return 409
+        assertThat(status(pay(token, key, Map.of("accountId", account, "merchant", "Other Shop",
+                "amount", new BigDecimal("1500.00"), "currency", "INR", "country", "IN", "deviceId", "dev-1"))))
+                .isEqualTo(409);
+        assertThat(status(pay(token, key, payment(account, "1500.00", "US", "dev-1")))).isEqualTo(409);
+        assertThat(status(pay(token, key, payment(account, "1500.00", "IN", "dev-2")))).isEqualTo(409);
+        assertThat(status(pay(token, key, Map.of("accountId", account, "merchant", "IT Shop",
+                "amount", new BigDecimal("1500.00"), "currency", "INR", "country", "IN", "deviceId", "dev-1",
+                "features", Map.of("V1", 0.5)))))
+                .isEqualTo(409);
+
+        // Same request with different amount scale (1500.0 vs 1500.00) replays as 200
+        ResponseEntity<Map<String, Object>> scaleRetry = pay(token, key, payment(account, "1500.0", "IN", "dev-1"));
+        assertThat(status(scaleRetry)).isEqualTo(200);
+        assertThat(id(scaleRetry.getBody())).isEqualTo(id(first.getBody()));
 
         ResponseEntity<List<Map<String, Object>>> stored = call(HttpMethod.GET,
                 "/api/transactions?accountId=" + account, token, null, null, LIST);

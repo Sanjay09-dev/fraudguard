@@ -51,9 +51,12 @@ public class TransactionService {
                          String currency, String country, String deviceId,
                          Map<String, Double> features) {
 
+        String requestHash = RequestFingerprint.sha256(accountId, merchant, amount,
+                currency, country, deviceId, features);
+
         Optional<Transaction> existing = txns.findByIdempotencyKey(key);
         if (existing.isPresent()) {
-            return replay(existing.get(), accountId, amount);
+            return replay(existing.get(), accountId, amount, requestHash);
         }
 
         Account account = accounts.findById(accountId)
@@ -73,20 +76,21 @@ public class TransactionService {
 
         try {
             Transaction saved = tx.execute(status -> persist(key, accountId, merchant, amount,
-                    currency, country, deviceId, outcome, reason, mlStatus));
+                    currency, country, deviceId, requestHash, outcome, reason, mlStatus));
             return new Result(saved, true);
         } catch (DataIntegrityViolationException e) {
             // Two identical requests raced; the other one won. Return its result.
             Transaction winner = txns.findByIdempotencyKey(key).orElseThrow(() -> e);
-            return replay(winner, accountId, amount);
+            return replay(winner, accountId, amount, requestHash);
         }
     }
 
     private Transaction persist(String key, Long accountId, String merchant, BigDecimal amount,
-                                String currency, String country, String deviceId,
+                                String currency, String country, String deviceId, String requestHash,
                                 RuleEngine.Outcome outcome, String reason, String mlStatus) {
         Transaction t = new Transaction(accountId, key, merchant, amount, currency, country,
                 deviceId, outcome.decision(), reason);
+        t.setRequestHash(requestHash);
         t.setScores(outcome.ruleScore(), outcome.mlScore(), outcome.finalScore());
         Transaction saved = txns.save(t);
 
@@ -101,9 +105,10 @@ public class TransactionService {
         return saved;
     }
 
-    private Result replay(Transaction saved, Long accountId, BigDecimal amount) {
-        boolean sameRequest = saved.getAccountId().equals(accountId)
-                && saved.getAmount().compareTo(amount) == 0;
+    private Result replay(Transaction saved, Long accountId, BigDecimal amount, String requestHash) {
+        boolean sameRequest = saved.getRequestHash() != null
+                ? saved.getRequestHash().equals(requestHash)
+                : saved.getAccountId().equals(accountId) && saved.getAmount().compareTo(amount) == 0;
         if (!sameRequest) {
             throw new ResponseStatusException(HttpStatus.CONFLICT,
                     "Idempotency key was already used with a different request");
