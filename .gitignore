@@ -35,3 +35,4 @@ __pycache__/
 node_modules/
 target/
 /loadtest/sample-features.json
+.tsupgrader/
