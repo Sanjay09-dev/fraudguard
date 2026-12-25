@@ -106,7 +106,7 @@ export default function AlertQueue() {
       </PageHeader>
 
       {error && (
-        <p role="alert" className="mb-4 rounded-lg bg-danger-tint px-3.5 py-2.5 text-sm text-danger-ink">
+        <p role="alert" className="mb-4 rounded-md border border-danger/20 bg-danger-tint px-3.5 py-2.5 text-sm text-danger-ink">
           {error}
         </p>
       )}
@@ -114,7 +114,7 @@ export default function AlertQueue() {
       {loading && alerts.length === 0 ? (
         <p className="text-muted">Loading alerts…</p>
       ) : alerts.length === 0 ? (
-        <div className="rounded-lg border border-line bg-white p-8">
+        <div className="empty-state p-8">
           <p className="font-display text-lg font-semibold">
             {status === 'OPEN' ? 'Nothing is waiting for review' : 'No alerts with this status'}
           </p>
@@ -133,7 +133,7 @@ export default function AlertQueue() {
             return (
               <li
                 key={a.id}
-                className={`rounded-lg border border-l-4 border-line bg-white p-5 ${EDGE[toneFor(score)]}`}
+                className={`alert-card border-l-4 p-5 ${EDGE[toneFor(score)]}`}
               >
                 <div className="flex flex-wrap items-start justify-between gap-3">
                   <div>
