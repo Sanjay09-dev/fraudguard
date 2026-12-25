@@ -285,9 +285,14 @@ These chronological test results are lower in PR-AUC and recall for both models 
 
 ## Performance
 
-The local k6 payment load test scripts (`loadtest/payments.js`) and configured
-regression guardrails are documented in [docs/performance.md](docs/performance.md).
-**Load test status: not yet run** — verified measurements have not been recorded yet.
+Measured locally with `k6` ([loadtest/payments.js](loadtest/payments.js)) on 2026-12-25 against the Docker Compose stack (4 ramping stages `2 → 5 → 10 → 15 req/s`, `2m0s`, `vus_max=10`). Full details, host setup, and caveats are in [docs/performance.md](docs/performance.md).
+
+| Mode | Error rate | `payment_latency_ms` p50 | p95 | p99 |
+|---|---:|---:|---:|---:|
+| Rules-only (`WITH_FEATURES=false`, n=749) | 0.00% | 16.58 ms | 35.28 ms | 40.56 ms |
+| ML-enabled (`WITH_FEATURES=true`, n=750) | 0.00% | 24.76 ms | 46.65 ms | 52.94 ms |
+
+Both runs passed all configured regression guardrails (error rate `< 1%`, p95 `< 100 ms`, p99 `< 200 ms`). These are single-host local numbers at `14.99 iters/s` peak, not production SLOs.
 
 ## Design decisions
 
@@ -381,7 +386,7 @@ The application is not yet deployed to a public host. The production files above
 - The final score is the maximum of the rule and model scores. A learned combination would be better.
 - Failed-login throttling is stored in memory per backend instance (no Redis or IP-based limiting yet).
 - No metrics/observability stack (Prometheus/Grafana) yet.
-- Local k6 payment load tests have not yet been run or recorded (`docs/performance.md`).
+- Load testing (`docs/performance.md`) was run on a single local Docker Compose host at `14.99 iters/s` peak, not yet against a deployed multi-host environment with TLS.
 - Images are built on the server. Building in CI and pushing to a registry would make deployments faster.
 
 ## Author
