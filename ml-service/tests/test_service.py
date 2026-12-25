@@ -3,7 +3,7 @@ import json
 import pytest
 from fastapi.testclient import TestClient
 
-from app import app, to_score
+from app import app, state, to_score
 
 FEATURES = [f"V{i}" for i in range(1, 29)] + ["Amount"]
 VALID = {name: 0.0 for name in FEATURES}
@@ -38,6 +38,38 @@ def test_health(client):
     assert response.json()["status"] == "ok"
 
 
+def test_ready_when_loaded(client):
+    response = client.get("/ready")
+    assert response.status_code == 200
+    body = response.json()
+    assert body["status"] == "ready"
+    assert "model_version" in body
+
+
+def test_ready_returns_503_when_model_not_loaded():
+    backup = dict(state)
+    state.clear()
+    try:
+        # Constructing TestClient without "with" skips lifespan startup
+        unloaded = TestClient(app)
+        response = unloaded.get("/ready")
+        assert response.status_code == 503
+        assert response.json()["status"] == "not_ready"
+    finally:
+        state.update(backup)
+
+
+def test_model_info(client):
+    response = client.get("/model/info")
+    assert response.status_code == 200
+    body = response.json()
+    assert set(body) == {"model_version", "features", "threshold", "metrics"}
+    assert body["features"] == FEATURES
+    assert 0.0 < body["threshold"] < 1.0
+    assert isinstance(body["metrics"], dict)
+    assert "xgboost" in body["metrics"]
+
+
 def test_predict_returns_probability_and_score(client):
     response = client.post("/predict", json={"features": VALID})
     assert response.status_code == 200
@@ -47,9 +79,10 @@ def test_predict_returns_probability_and_score(client):
     assert 0.0 <= body["score"] <= 1.0
 
 
-def test_unknown_extra_features_are_ignored(client):
+def test_unknown_extra_features_are_rejected(client):
     response = client.post("/predict", json={"features": {**VALID, "Time": 12345.0}})
-    assert response.status_code == 200
+    assert response.status_code == 422
+    assert "Time" in response.text
 
 
 def test_a_missing_feature_is_rejected(client):
