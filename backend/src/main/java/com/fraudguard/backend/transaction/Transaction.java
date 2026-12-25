@@ -33,6 +33,9 @@ public class Transaction {
     @Column(name = "device_id", length = 64)
     private String deviceId;
 
+    @Column(name = "request_hash", length = 64)
+    private String requestHash;
+
     @Column(name = "rule_score", precision = 5, scale = 4)
     private BigDecimal ruleScore;
 
@@ -76,6 +79,8 @@ public class Transaction {
     public String getCurrency() { return currency; }
     public String getCountry() { return country; }
     public String getDeviceId() { return deviceId; }
+    public String getRequestHash() { return requestHash; }
+    public void setRequestHash(String requestHash) { this.requestHash = requestHash; }
     public Decision getDecision() { return decision; }
     public String getDecisionReason() { return decisionReason; }
     public Instant getCreatedAt() { return createdAt; }

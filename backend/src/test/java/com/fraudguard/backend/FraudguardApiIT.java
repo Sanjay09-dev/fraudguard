@@ -198,6 +198,22 @@ class FraudguardApiIT {
 
         assertThat(status(pay(token, key, payment(account, "9999.00", "IN", "dev-1")))).isEqualTo(409);
 
+        // Changed merchant, country, deviceId, or features with the same key must return 409
+        assertThat(status(pay(token, key, Map.of("accountId", account, "merchant", "Other Shop",
+                "amount", new BigDecimal("1500.00"), "currency", "INR", "country", "IN", "deviceId", "dev-1"))))
+                .isEqualTo(409);
+        assertThat(status(pay(token, key, payment(account, "1500.00", "US", "dev-1")))).isEqualTo(409);
+        assertThat(status(pay(token, key, payment(account, "1500.00", "IN", "dev-2")))).isEqualTo(409);
+        assertThat(status(pay(token, key, Map.of("accountId", account, "merchant", "IT Shop",
+                "amount", new BigDecimal("1500.00"), "currency", "INR", "country", "IN", "deviceId", "dev-1",
+                "features", Map.of("V1", 0.5)))))
+                .isEqualTo(409);
+
+        // Same request with different amount scale (1500.0 vs 1500.00) replays as 200
+        ResponseEntity<Map<String, Object>> scaleRetry = pay(token, key, payment(account, "1500.0", "IN", "dev-1"));
+        assertThat(status(scaleRetry)).isEqualTo(200);
+        assertThat(id(scaleRetry.getBody())).isEqualTo(id(first.getBody()));
+
         ResponseEntity<List<Map<String, Object>>> stored = call(HttpMethod.GET,
                 "/api/transactions?accountId=" + account, token, null, null, LIST);
         assertThat(stored.getBody()).hasSize(1);

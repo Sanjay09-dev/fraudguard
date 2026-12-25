@@ -202,7 +202,7 @@ All API endpoints except `/api/auth/**` need `Authorization: Bearer <token>`. To
 | `GET /api/me` | Current user and authorities | |
 | `POST /api/accounts` | Create an account with a home country | 201, 400 for invalid input, or 409 for a duplicate account number. Any authenticated user; admin role is not required |
 | `GET /api/accounts` | List accounts | `page` (default 0), `size` (default 20, max 100) |
-| `POST /api/transactions` | Submit a payment and get a decision | Header `Idempotency-Key` required. 201 new, 200 replay, 409 key reused with a different request, 404 unknown account, 400 invalid |
+| `POST /api/transactions` | Submit a payment and get a decision | Header `Idempotency-Key` required. 201 new, 200 replay, 409 key reused with a different request (SHA-256 fingerprint over account, merchant, normalized amount, currency, country, deviceId, and sorted features; legacy rows without a stored hash fall back to account + amount), 404 unknown account, 400 invalid |
 | `GET /api/transactions` | List payments, newest first | `accountId`, `decision`, `page` (default 0), `size` (default 20, max 100) |
 | `GET /api/alerts` | List alerts with their transaction | Analyst or admin role. `status` (`OPEN`, `CONFIRMED_FRAUD`, `FALSE_POSITIVE`), `page` (default 0), `size` (default 20, max 100) |
 | `PATCH /api/alerts/{id}/resolve` | Record an analyst decision | Analyst or admin role. Body `{"status":"CONFIRMED_FRAUD"}` or `FALSE_POSITIVE`. 200 success, 400 invalid status, 404 unknown alert, 409 already reviewed |
