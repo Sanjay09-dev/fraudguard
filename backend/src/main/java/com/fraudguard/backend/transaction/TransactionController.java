@@ -1,5 +1,6 @@
 package com.fraudguard.backend.transaction;
 
+import jakarta.persistence.criteria.Predicate;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.*;
 import io.swagger.v3.oas.annotations.Operation;
@@ -9,13 +10,18 @@ import io.swagger.v3.oas.annotations.responses.ApiResponse;
 import io.swagger.v3.oas.annotations.responses.ApiResponses;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.data.domain.Sort;
+import org.springframework.data.jpa.domain.Specification;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
+import org.springframework.web.server.ResponseStatusException;
 import org.springframework.web.bind.annotation.*;
 
 import java.math.BigDecimal;
+import java.time.Duration;
 import java.time.Instant;
+import java.util.ArrayList;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 
 @RestController
@@ -71,24 +77,88 @@ public class TransactionController {
     @ApiResponse(responseCode = "200", description = "Page of transactions, newest first")
     public List<TransactionResponse> list(@RequestParam(required = false) Long accountId,
                                           @RequestParam(required = false) Decision decision,
+                                          @Parameter(description = "Search transaction/account IDs, merchant, country, or device")
+                                          @RequestParam(required = false) String search,
+                                          @Parameter(description = "Inclusive UTC start instant")
+                                          @RequestParam(required = false) Instant from,
+                                          @Parameter(description = "Exclusive UTC end instant")
+                                          @RequestParam(required = false) Instant to,
                                           @RequestParam(defaultValue = "0") int page,
                                           @RequestParam(defaultValue = "20") int size) {
         int safePage = Math.max(page, 0);
         int safeSize = Math.min(Math.max(size, 1), 100);
-        PageRequest paged = PageRequest.of(safePage, safeSize);
-
-        List<Transaction> rows;
-        if (accountId != null && decision != null) {
-            rows = txns.findByAccountIdAndDecisionOrderByCreatedAtDesc(accountId, decision, paged);
-        } else if (accountId != null) {
-            rows = txns.findByAccountIdOrderByCreatedAtDesc(accountId, paged);
-        } else if (decision != null) {
-            rows = txns.findByDecisionOrderByCreatedAtDesc(decision, paged);
-        } else {
-            rows = txns.findAll(PageRequest.of(safePage, safeSize,
-                    Sort.by(Sort.Direction.DESC, "createdAt"))).getContent();
+        String term = search == null ? "" : search.strip();
+        if (term.length() > 100) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Search text cannot exceed 100 characters");
         }
+        validateWindow(from, to);
+
+        List<Transaction> rows = txns.findAll(
+                buildFilterSpec(term, accountId, decision, from, to),
+                PageRequest.of(safePage, safeSize, Sort.by(Sort.Direction.DESC, "createdAt"))
+        ).getContent();
         return rows.stream().map(this::toResponse).toList();
+    }
+
+    private Specification<Transaction> buildFilterSpec(String term, Long accountId, Decision decision,
+                                                       Instant from, Instant to) {
+        return (root, query, cb) -> {
+            List<Predicate> predicates = new ArrayList<>();
+            if (from != null) {
+                predicates.add(cb.greaterThanOrEqualTo(root.get("createdAt"), from));
+            }
+            if (to != null) {
+                predicates.add(cb.lessThan(root.get("createdAt"), to));
+            }
+            if (decision != null) {
+                predicates.add(cb.equal(root.get("decision"), decision));
+            }
+            if (accountId != null) {
+                predicates.add(cb.equal(root.get("accountId"), accountId));
+            }
+            if (!term.isEmpty()) {
+                String pattern = "%" + escapeLike(term.toLowerCase(Locale.ROOT)) + "%";
+                List<Predicate> searchMatches = new ArrayList<>();
+                Long numeric = numericSearch(term);
+                if (numeric != null) {
+                    searchMatches.add(cb.equal(root.get("id"), numeric));
+                    searchMatches.add(cb.equal(root.get("accountId"), numeric));
+                }
+                searchMatches.add(cb.like(cb.lower(root.get("merchant")), pattern, '\\'));
+                searchMatches.add(cb.like(cb.lower(root.get("country")), pattern, '\\'));
+                searchMatches.add(cb.and(
+                        cb.isNotNull(root.get("deviceId")),
+                        cb.like(cb.lower(root.get("deviceId")), pattern, '\\')
+                ));
+                predicates.add(cb.or(searchMatches.toArray(Predicate[]::new)));
+            }
+            return cb.and(predicates.toArray(Predicate[]::new));
+        };
+    }
+
+    private static String escapeLike(String value) {
+        return value.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_");
+    }
+
+    private void validateWindow(Instant from, Instant to) {
+        if (from == null && to == null) return;
+        if (from == null || to == null || !from.isBefore(to)) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST,
+                    "Both from and to are required, and from must be before to");
+        }
+        if (Duration.between(from, to).compareTo(Duration.ofDays(366)) > 0) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST,
+                    "The reporting window cannot exceed 366 days");
+        }
+    }
+
+    private Long numericSearch(String term) {
+        if (!term.matches("\\d+")) return null;
+        try {
+            return Long.valueOf(term);
+        } catch (NumberFormatException ignored) {
+            return null;
+        }
     }
 
     private TransactionResponse toResponse(Transaction t) {

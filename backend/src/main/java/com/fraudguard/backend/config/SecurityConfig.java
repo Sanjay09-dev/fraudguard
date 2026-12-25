@@ -67,6 +67,7 @@ public class SecurityConfig {
                 .requestMatchers("/v3/api-docs", "/v3/api-docs/**",
                         "/swagger-ui.html", "/swagger-ui/**").permitAll()
                 .requestMatchers("/api/alerts/**").hasAnyRole("ANALYST", "ADMIN")
+                .requestMatchers("/api/audit/**").hasAnyRole("ANALYST", "ADMIN")
                 .anyRequest().authenticated())
             .oauth2ResourceServer(oauth -> oauth
                 .jwt(jwt -> jwt.jwtAuthenticationConverter(converter)));

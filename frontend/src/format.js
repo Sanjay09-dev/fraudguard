@@ -7,6 +7,7 @@ export function money(amount, currency) {
 }
 
 export const pct = (value) => (value == null ? '—' : `${Math.round(Number(value) * 100)}%`)
+export const riskScore = (value) => (value == null ? '—' : Number(value).toFixed(2))
 
 const FRIENDLY = {
   HIGH_AMOUNT: 'Large amount',

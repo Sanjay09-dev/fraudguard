@@ -203,10 +203,13 @@ All API endpoints except `/api/auth/**` need `Authorization: Bearer <token>`. To
 | `POST /api/accounts` | Create an account with a home country | 201, 400 for invalid input, or 409 for a duplicate account number. Any authenticated user; admin role is not required |
 | `GET /api/accounts` | List accounts | `page` (default 0), `size` (default 20, max 100) |
 | `POST /api/transactions` | Submit a payment and get a decision | Header `Idempotency-Key` required. 201 new, 200 replay, 409 key reused with a different request (SHA-256 fingerprint over account, merchant, normalized amount, currency, country, deviceId, and sorted features; legacy rows without a stored hash fall back to account + amount), 404 unknown account, 400 invalid |
-| `GET /api/transactions` | List payments, newest first | `accountId`, `decision`, `page` (default 0), `size` (default 20, max 100) |
+| `GET /api/transactions` | List payments, newest first | `accountId`, `decision`, `search` (transaction/account ID, merchant, country, or device), `from` (inclusive UTC instant), `to` (exclusive UTC instant), `page` (default 0), `size` (default 20, max 100). A date window requires both bounds and cannot exceed 366 days |
 | `GET /api/alerts` | List alerts with their transaction | Analyst or admin role. `status` (`OPEN`, `CONFIRMED_FRAUD`, `FALSE_POSITIVE`), `page` (default 0), `size` (default 20, max 100) |
 | `PATCH /api/alerts/{id}/resolve` | Record an analyst decision | Analyst or admin role. Body `{"status":"CONFIRMED_FRAUD"}` or `FALSE_POSITIVE`. 200 success, 400 invalid status, 404 unknown alert, 409 already reviewed |
-| `GET /api/stats` | Totals, decisions, alert outcomes, last 7 days | |
+| `GET /api/stats` | Transaction decisions and alert outcomes | Without a date window, retains the all-time decision totals and last 7 UTC days. Optional `from` (inclusive UTC instant) and `to` (exclusive UTC instant) filter transaction totals and daily activity and include zero-activity UTC dates. Open-alert counts and `openAlertsByDecision` are current queue counts, independent of the selected window |
+| `GET /api/audit/recent` | Recent analyst alert reviews | Analyst or admin role; returns up to five persisted `ALERT_REVIEWED` audit events |
+
+`decisions.REVIEW` counts transactions whose stored decision is `REVIEW`; `alertStatuses.OPEN` counts alert records awaiting action. Because both `REVIEW` and `BLOCK` transactions create alerts, these values are different measures. Use `openAlertsByDecision` to see which transaction decisions account for the open queue.
 
 Example payment:
 
@@ -282,16 +285,20 @@ These chronological test results are lower in PR-AUC and recall for both models 
 
 ## Performance
 
-The local k6 payment load test and its measured results are documented in
-[docs/performance.md](docs/performance.md). It exercises rules-only and
-ML-enabled requests, with initial regression thresholds; these measurements
-are not a production capacity guarantee.
+Measured locally with `k6` ([loadtest/payments.js](loadtest/payments.js)) on 2026-12-25 against the Docker Compose stack (4 ramping stages `2 → 5 → 10 → 15 req/s`, `2m0s`, `vus_max=10`). Full details, host setup, and caveats are in [docs/performance.md](docs/performance.md).
+
+| Mode | Error rate | `payment_latency_ms` p50 | p95 | p99 |
+|---|---:|---:|---:|---:|
+| Rules-only (`WITH_FEATURES=false`, n=749) | 0.00% | 16.58 ms | 35.28 ms | 40.56 ms |
+| ML-enabled (`WITH_FEATURES=true`, n=750) | 0.00% | 24.76 ms | 46.65 ms | 52.94 ms |
+
+Both runs passed all configured regression guardrails (error rate `< 1%`, p95 `< 100 ms`, p99 `< 200 ms`). These are single-host local numbers at `14.99 iters/s` peak, not production SLOs.
 
 ## Design decisions
 
 | Concern | How it is handled |
 |---|---|
-| Retried or duplicate requests | `Idempotency-Key` stored under a UNIQUE constraint. Concurrent duplicates return the winning result. Reusing a key with a different amount or account returns 409. |
+| Retried or duplicate requests | `Idempotency-Key` stored under a UNIQUE constraint with a canonical SHA-256 `request_hash` over account, merchant, normalized amount, currency, country, `deviceId`, and sorted `features` (Flyway `V3`). Concurrent duplicates return the winning result. Reusing a key with a different request returns 409; legacy rows without a stored hash fall back to account + amount. |
 | ML service slow or down | 200 ms connect and 500 ms read timeouts. After 3 consecutive failures the client skips the call for 30 seconds. Decisions continue with rules only and the reason says so. Client errors (HTTP 4xx) do not open the circuit. |
 | Partial writes | The payment, its alert and its audit row are saved in one database transaction. The ML call happens before that transaction starts, so no transaction waits on the network. |
 | Money | `BigDecimal` in Java and `NUMERIC(14,2)` in PostgreSQL, never floating point. |
@@ -306,9 +313,10 @@ The dashboard stores its token in `sessionStorage`, which is simple but readable
 
 | Suite | Count | Command |
 |---|---|---|
-| Java unit tests (rules, scoring engine, ML client with timeout and circuit breaker, login limiter) | 29 | `.\mvnw.cmd test` (from `backend`) |
-| Java integration tests against a real PostgreSQL | 10 | `.\mvnw.cmd verify` (from `backend`; database setup below) |
+| Java unit tests (rules, scoring engine, ML client with timeout and circuit breaker, login limiter, stats service, request fingerprint) | 36 | `.\mvnw.cmd test` (from `backend`) |
+| Java integration tests against a real PostgreSQL | 15 | `.\mvnw.cmd verify` (from `backend`; database setup below) |
 | Python tests (scoring maths, API validation, chronological split) | 10 | `pytest` (from `ml-service`, after installing `requirements-dev.txt`) |
+| Frontend unit tests (risk formatting/thresholds, UTC date range helpers) | 4 | `npm test` (from `frontend`) |
 
 Run the Python tests from PowerShell:
 
@@ -376,8 +384,9 @@ The application is not yet deployed to a public host. The production files above
 - The amount limit assumes a single currency. Multi-currency payments would need conversion.
 - Analyst decisions are stored as labels, but retraining the model from them is not automated yet.
 - The final score is the maximum of the rule and model scores. A learned combination would be better.
-- The model evaluation needs a time-based split and cross-validation to be more convincing.
-- No API documentation endpoint (OpenAPI), rate limiting, or metrics (Prometheus) yet.
+- Failed-login throttling is stored in memory per backend instance (no Redis or IP-based limiting yet).
+- No metrics/observability stack (Prometheus/Grafana) yet.
+- Load testing (`docs/performance.md`) was run on a single local Docker Compose host at `14.99 iters/s` peak, not yet against a deployed multi-host environment with TLS.
 - Images are built on the server. Building in CI and pushing to a registry would make deployments faster.
 
 ## Author

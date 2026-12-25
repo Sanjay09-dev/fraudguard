@@ -1,8 +1,8 @@
 export default function LiveStamp({ at }) {
   if (!at) return null
   return (
-    <p className="mt-1 flex items-center gap-2 text-sm text-muted">
-      <span className="size-2 rounded-full bg-safe" />
+    <p className="live-stamp">
+      <span className="live-stamp-dot" />
       Updated {at.toLocaleTimeString()}
     </p>
   )

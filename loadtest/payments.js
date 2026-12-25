@@ -65,7 +65,7 @@ export function setup() {
     const account = http.post(
       `${BASE_URL}/api/accounts`,
       JSON.stringify({
-        accountNumber: `K6${runId}${String(index).padStart(3, '0')}`,
+        accountNumber: `LT${runId}${String(index).padStart(3, '0')}`,
         holderName: `Load Test Account ${index + 1}`,
         homeCountry: 'IN',
       }),
