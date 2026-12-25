@@ -16,6 +16,7 @@ import org.springframework.test.context.ActiveProfiles;
 import org.springframework.web.client.RestClient;
 
 import java.math.BigDecimal;
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
@@ -152,6 +153,7 @@ class FraudguardApiIT {
         assertThat(status(call(HttpMethod.GET, "/api/transactions", null, null, null, LIST))).isEqualTo(401);
         assertThat(status(call(HttpMethod.GET, "/api/alerts", null, null, null, LIST))).isEqualTo(401);
         assertThat(status(call(HttpMethod.GET, "/api/stats", null, null, null, OBJECT))).isEqualTo(401);
+        assertThat(status(call(HttpMethod.GET, "/api/audit/recent", null, null, null, LIST))).isEqualTo(401);
     }
 
     @Test
@@ -244,6 +246,14 @@ class FraudguardApiIT {
 
         assertThat(findAlert(token, "OPEN", transactionId)).isEmpty();
         assertThat(findAlert(token, "CONFIRMED_FRAUD", transactionId)).isPresent();
+
+        ResponseEntity<List<Map<String, Object>>> activity = call(HttpMethod.GET,
+                "/api/audit/recent", token, null, null, LIST);
+        assertThat(status(activity)).isEqualTo(200);
+        assertThat(activity.getBody()).anySatisfy(entry -> {
+            assertThat(entry.get("eventType")).isEqualTo("ALERT_REVIEWED");
+            assertThat(entry.get("details").toString()).contains("alert=", "reviewer=");
+        });
     }
 
     @Test
@@ -284,5 +294,135 @@ class FraudguardApiIT {
         assertThat(status(stats)).isEqualTo(200);
         assertThat(((Number) stats.getBody().get("totalTransactions")).longValue()).isGreaterThanOrEqualTo(1);
         assertThat((List<?>) stats.getBody().get("daily")).hasSize(7);
+        Map<String, Number> openAlertsByDecision =
+                (Map<String, Number>) stats.getBody().get("openAlertsByDecision");
+        long alertDecisionTotal = openAlertsByDecision.values().stream().mapToLong(Number::longValue).sum();
+        assertThat(alertDecisionTotal).isEqualTo(((Number) stats.getBody().get("openAlerts")).longValue());
+    }
+
+    @Test
+    void filteredStatsUseUtcWindowAndIncludeZeroActivityDates() {
+        String token = registerAndLogin();
+
+        Instant from = Instant.parse("2000-01-01T00:00:00Z");
+        Instant to = Instant.parse("2000-01-04T00:00:00Z");
+        String path = "/api/stats?from=" + from + "&to=" + to;
+        ResponseEntity<Map<String, Object>> response = call(HttpMethod.GET, path, token, null, null, OBJECT);
+
+        assertThat(status(response)).isEqualTo(200);
+        assertThat(((List<?>) response.getBody().get("daily"))).hasSize(3);
+        assertThat(((Number) response.getBody().get("totalTransactions")).longValue()).isZero();
+        assertThat((List<Map<String, Object>>) response.getBody().get("daily"))
+                .allSatisfy(day -> {
+                    assertThat(((Number) day.get("approve")).longValue()).isZero();
+                    assertThat(((Number) day.get("review")).longValue()).isZero();
+                    assertThat(((Number) day.get("block")).longValue()).isZero();
+                });
+    }
+
+    @Test
+    void transactionSearchMatchesSupportedFieldsAndDecisionFilter() {
+        String token = registerAndLogin();
+        long accountId = newAccount();
+        ResponseEntity<Map<String, Object>> created = pay(token, "it-" + unique(),
+                payment(accountId, "20.00", "IN", "dev-search"));
+        long transactionId = id(created.getBody());
+
+        for (String search : List.of(Long.toString(transactionId), Long.toString(accountId),
+                "IT Shop", "IN", "dev-search")) {
+            ResponseEntity<List<Map<String, Object>>> result = call(HttpMethod.GET,
+                    "/api/transactions?search=" + search + "&decision=APPROVE", token, null, null, LIST);
+            assertThat(status(result)).isEqualTo(200);
+            assertThat(result.getBody()).anySatisfy(row ->
+                    assertThat(((Number) row.get("id")).longValue()).isEqualTo(transactionId));
+        }
+
+        Instant createdAt = Instant.parse(created.getBody().get("createdAt").toString());
+        String window = "/api/transactions?from=" + createdAt.minusSeconds(1) + "&to=" + createdAt.plusSeconds(1);
+        ResponseEntity<List<Map<String, Object>>> filtered = call(HttpMethod.GET, window,
+                token, null, null, LIST);
+        assertThat(status(filtered)).isEqualTo(200);
+        assertThat(filtered.getBody()).anySatisfy(row ->
+                assertThat(((Number) row.get("id")).longValue()).isEqualTo(transactionId));
+
+        // Exclusive upper bound at createdAt excludes the transaction
+        String excluded = "/api/transactions?from=" + createdAt.minusSeconds(10) + "&to=" + createdAt;
+        ResponseEntity<List<Map<String, Object>>> excludedRes = call(HttpMethod.GET, excluded,
+                token, null, null, LIST);
+        assertThat(status(excludedRes)).isEqualTo(200);
+        assertThat(excludedRes.getBody()).noneSatisfy(row ->
+                assertThat(((Number) row.get("id")).longValue()).isEqualTo(transactionId));
+
+        // Non-matching search returns empty list
+        ResponseEntity<List<Map<String, Object>>> empty = call(HttpMethod.GET,
+                "/api/transactions?search=no-such-merchant-" + unique(), token, null, null, LIST);
+        assertThat(status(empty)).isEqualTo(200);
+        assertThat(empty.getBody()).isEmpty();
+    }
+
+    @Test
+    void statsWindowsAndInvalidRangesReturnExpectedStatusesAndErrorShape() {
+        String token = registerAndLogin();
+        ResponseEntity<Map<String, Object>> created = pay(token, "it-" + unique(),
+                payment(newAccount(), "25.00", "IN", "dev-win"));
+        Instant createdAt = Instant.parse(created.getBody().get("createdAt").toString());
+
+        // 24h / 7d / 30d style UTC windows
+        for (int days : List.of(1, 7, 30)) {
+            Instant from = createdAt.minusSeconds(days * 86400L);
+            Instant to = createdAt.plusSeconds(60);
+            ResponseEntity<Map<String, Object>> res = call(HttpMethod.GET,
+                    "/api/stats?from=" + from + "&to=" + to, token, null, null, OBJECT);
+            assertThat(status(res)).isEqualTo(200);
+            assertThat(((Number) res.getBody().get("totalTransactions")).longValue()).isGreaterThanOrEqualTo(1);
+        }
+
+        // Exact window containing the newly created transaction
+        ResponseEntity<Map<String, Object>> exact = call(HttpMethod.GET,
+                "/api/stats?from=" + createdAt + "&to=" + createdAt.plusSeconds(1), token, null, null, OBJECT);
+        assertThat(status(exact)).isEqualTo(200);
+        assertThat(((Number) exact.getBody().get("totalTransactions")).longValue()).isGreaterThanOrEqualTo(1);
+
+        // Missing bound, reversed range, and >366 days return 400 with canonical JSON error shape
+        List<String> badPaths = List.of(
+                "/api/stats?from=2026-12-01T00:00:00Z",
+                "/api/stats?from=2026-12-05T00:00:00Z&to=2026-12-01T00:00:00Z",
+                "/api/stats?from=2025-01-01T00:00:00Z&to=2026-01-03T00:00:00Z",
+                "/api/transactions?from=2026-12-05T00:00:00Z&to=2026-12-01T00:00:00Z"
+        );
+        for (String bad : badPaths) {
+            ResponseEntity<Map<String, Object>> err = call(HttpMethod.GET, bad, token, null, null, OBJECT);
+            assertThat(status(err)).isEqualTo(400);
+            assertThat(err.getBody()).containsKeys("timestamp", "status", "error", "message", "path");
+            assertThat(((Number) err.getBody().get("status")).intValue()).isEqualTo(400);
+        }
+    }
+
+    @Test
+    void requestIdHeaderIsGeneratedAndPropagated() {
+        String token = registerAndLogin();
+
+        ResponseEntity<Map<String, Object>> generated = call(HttpMethod.GET, "/api/stats", token, null, null, OBJECT);
+        assertThat(status(generated)).isEqualTo(200);
+        assertThat(generated.getHeaders().getFirst("X-Request-Id")).isNotBlank();
+
+        String customId = "req-" + unique();
+        ResponseEntity<Map<String, Object>> echoed = http.get()
+                .uri("/api/stats")
+                .header("Authorization", "Bearer " + token)
+                .header("X-Request-Id", customId)
+                .retrieve()
+                .toEntity(OBJECT);
+        assertThat(status(echoed)).isEqualTo(200);
+        assertThat(echoed.getHeaders().getFirst("X-Request-Id")).isEqualTo(customId);
+    }
+
+    @Test
+    void auditRecentReturnsOkForAuthenticatedAnalyst() {
+        String token = registerAndLogin();
+        ResponseEntity<List<Map<String, Object>>> res = call(HttpMethod.GET,
+                "/api/audit/recent", token, null, null, LIST);
+        assertThat(status(res)).isEqualTo(200);
+        assertThat(res.getBody()).isNotNull();
     }
 }
