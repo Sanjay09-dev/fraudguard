@@ -210,6 +210,9 @@ All API endpoints except `/api/auth/**` need `Authorization: Bearer <token>`. Ac
 | `PATCH /api/alerts/{id}/resolve` | Record an analyst decision | Analyst or admin role. Body `{"status":"CONFIRMED_FRAUD"}` or `FALSE_POSITIVE`. 200 success, 400 invalid status, 404 unknown alert, 409 already reviewed |
 | `GET /api/stats` | Transaction decisions and alert outcomes | Without a date window, retains the all-time decision totals and last 7 UTC days. Optional `from` (inclusive UTC instant) and `to` (exclusive UTC instant) filter transaction totals and daily activity and include zero-activity UTC dates. Open-alert counts and `openAlertsByDecision` are current queue counts, independent of the selected window |
 | `GET /api/audit/recent` | Recent analyst alert reviews | Analyst or admin role; returns up to five persisted `ALERT_REVIEWED` audit events |
+| `GET /api/rules` | List configurable fraud rules | Admin role only (`403` for `ANALYST`). Returns enabled state, weight, threshold, and metadata from PostgreSQL (`Flyway V5`) |
+| `PATCH /api/rules/{code}` | Update a fraud rule | Admin role only. Updates `enabled`, `weight` (0–1), and threshold (`HIGH_AMOUNT`/`VELOCITY`) and writes a `fraud_rule_audit` record |
+| `GET /api/rules/audit` | Recent rule configuration changes | Admin role only; returns up to 20 most recent `fraud_rule_audit` entries |
 | `GET /actuator/health` | Public backend health probe | Returns `{"status":"UP"}` without internal details (`show-details=never`) |
 | `GET /actuator/prometheus` | Prometheus metrics scrape | Requires JWT (`Authorization: Bearer <token>`); exposes `payments_decisions_total{decision=...}` and `ml_fallback_total` |
 
@@ -317,8 +320,8 @@ The dashboard keeps its short-lived access JWT in memory only (never `sessionSto
 
 | Suite | Count | Command |
 |---|---|---|
-| Java unit tests (rules, scoring engine, ML client with timeout and circuit breaker, login limiter, refresh tokens, stats service, request fingerprint) | 40 | `.\mvnw.cmd test` (from `backend`) |
-| Java integration tests against a real PostgreSQL | 17 | `.\mvnw.cmd verify` (from `backend`; database setup below) |
+| Java unit tests (rules, scoring engine, rule service, ML client with timeout and circuit breaker, login limiter, refresh tokens, stats service, request fingerprint) | 42 | `.\mvnw.cmd test` (from `backend`) |
+| Java integration tests against a real PostgreSQL | 18 | `.\mvnw.cmd verify` (from `backend`; database setup below) |
 | Python tests (scoring maths, readiness/model info, strict feature validation, chronological split) | 13 | `pytest` (from `ml-service`, after installing `requirements-dev.txt`) |
 | Frontend unit tests (risk formatting/thresholds, UTC date range helpers) | 4 | `npm test` (from `frontend`) |
 

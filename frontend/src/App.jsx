@@ -3,6 +3,7 @@ import Login from './components/Login'
 import Mark from './components/Mark'
 import AlertQueue from './components/AlertQueue'
 import Transactions from './components/Transactions'
+import Rules from './components/Rules'
 import { api } from './api'
 import { clearToken, currentUser, logoutSession, refreshSession } from './auth'
 
@@ -40,6 +41,12 @@ const TABS = [
     id: 'transactions',
     label: 'Transactions',
     icon: <Icon><path d="M8 6h13M8 12h13M8 18h13M3 6h.01M3 12h.01M3 18h.01" /></Icon>,
+  },
+  {
+    id: 'rules',
+    label: 'Rules',
+    adminOnly: true,
+    icon: <Icon><path d="M12 3l7 4v5c0 5-3.5 8-7 9-3.5-1-7-4-7-9V7l7-4z" /></Icon>,
   },
 ]
 
@@ -133,7 +140,7 @@ export default function App() {
           className="order-last flex w-full gap-1 overflow-x-auto md:order-none md:w-auto md:flex-1 md:flex-col md:overflow-visible"
         >
           <p className="nav-section-label hidden px-3 pb-2 md:block">Workspace</p>
-          {TABS.map((t) => (
+          {TABS.filter((t) => !t.adminOnly || user.role === 'ADMIN').map((t) => (
             <button
               key={t.id}
               onClick={() => setTab(t.id)}
@@ -192,6 +199,7 @@ export default function App() {
               onClearDashboardTransaction={() => setDashboardTransaction(null)}
             />
           )}
+          {tab === 'rules' && user.role === 'ADMIN' && <Rules />}
         </div>
       </main>
     </div>
