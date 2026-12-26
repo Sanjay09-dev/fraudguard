@@ -471,4 +471,67 @@ class FraudguardApiIT {
                 .contains("payments_decisions_total")
                 .contains("ml_fallback_total");
     }
+
+    @Test
+    void refreshCookieRotatesRequiresCsrfAndRevokesOnLogout() {
+        String username = "it" + unique();
+        Map<String, Object> user = Map.of(
+                "username", username, "email", username + "@example.com", "password", PASSWORD);
+        assertThat(status(call(HttpMethod.POST, "/api/auth/register", null, null, user, OBJECT))).isEqualTo(201);
+
+        ResponseEntity<Map<String, Object>> login = call(HttpMethod.POST, "/api/auth/login", null, null,
+                Map.of("username", username, "password", PASSWORD), OBJECT);
+        assertThat(status(login)).isEqualTo(200);
+        String setCookie = login.getHeaders().getFirst("Set-Cookie");
+        assertThat(setCookie).contains("fraudguard_refresh=").contains("HttpOnly").contains("SameSite=Lax");
+        String cookiePair = setCookie.split(";")[0];
+
+        // Refresh without CSRF header must be rejected with 403
+        ResponseEntity<Map<String, Object>> missingCsrf = http.post()
+                .uri("/api/auth/refresh")
+                .header("Cookie", cookiePair)
+                .retrieve()
+                .toEntity(OBJECT);
+        assertThat(status(missingCsrf)).isEqualTo(403);
+
+        // Refresh with CSRF header rotates token and returns a new access JWT
+        ResponseEntity<Map<String, Object>> refreshed = http.post()
+                .uri("/api/auth/refresh")
+                .header("Cookie", cookiePair)
+                .header("X-FraudGuard-CSRF", "1")
+                .retrieve()
+                .toEntity(OBJECT);
+        assertThat(status(refreshed)).isEqualTo(200);
+        assertThat((String) refreshed.getBody().get("token")).isNotBlank();
+        String newCookiePair = refreshed.getHeaders().getFirst("Set-Cookie").split(";")[0];
+        assertThat(newCookiePair).isNotEqualTo(cookiePair);
+
+        // Old refresh cookie reuse is rejected with 401
+        ResponseEntity<Map<String, Object>> reuse = http.post()
+                .uri("/api/auth/refresh")
+                .header("Cookie", cookiePair)
+                .header("X-FraudGuard-CSRF", "1")
+                .retrieve()
+                .toEntity(OBJECT);
+        assertThat(status(reuse)).isEqualTo(401);
+
+        // Logout revokes the active refresh cookie and clears it
+        ResponseEntity<Void> logout = http.post()
+                .uri("/api/auth/logout")
+                .header("Cookie", newCookiePair)
+                .header("X-FraudGuard-CSRF", "1")
+                .retrieve()
+                .toBodilessEntity();
+        assertThat(status(logout)).isEqualTo(204);
+        assertThat(logout.getHeaders().getFirst("Set-Cookie")).contains("Max-Age=0");
+
+        // Refresh after logout is rejected with 401
+        ResponseEntity<Map<String, Object>> afterLogout = http.post()
+                .uri("/api/auth/refresh")
+                .header("Cookie", newCookiePair)
+                .header("X-FraudGuard-CSRF", "1")
+                .retrieve()
+                .toEntity(OBJECT);
+        assertThat(status(afterLogout)).isEqualTo(401);
+    }
 }
