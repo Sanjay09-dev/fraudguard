@@ -208,6 +208,8 @@ All API endpoints except `/api/auth/**` need `Authorization: Bearer <token>`. To
 | `PATCH /api/alerts/{id}/resolve` | Record an analyst decision | Analyst or admin role. Body `{"status":"CONFIRMED_FRAUD"}` or `FALSE_POSITIVE`. 200 success, 400 invalid status, 404 unknown alert, 409 already reviewed |
 | `GET /api/stats` | Transaction decisions and alert outcomes | Without a date window, retains the all-time decision totals and last 7 UTC days. Optional `from` (inclusive UTC instant) and `to` (exclusive UTC instant) filter transaction totals and daily activity and include zero-activity UTC dates. Open-alert counts and `openAlertsByDecision` are current queue counts, independent of the selected window |
 | `GET /api/audit/recent` | Recent analyst alert reviews | Analyst or admin role; returns up to five persisted `ALERT_REVIEWED` audit events |
+| `GET /actuator/health` | Public backend health probe | Returns `{"status":"UP"}` without internal details (`show-details=never`) |
+| `GET /actuator/prometheus` | Prometheus metrics scrape | Requires JWT (`Authorization: Bearer <token>`); exposes `payments_decisions_total{decision=...}` and `ml_fallback_total` |
 
 `decisions.REVIEW` counts transactions whose stored decision is `REVIEW`; `alertStatuses.OPEN` counts alert records awaiting action. Because both `REVIEW` and `BLOCK` transactions create alerts, these values are different measures. Use `openAlertsByDecision` to see which transaction decisions account for the open queue.
 
@@ -314,7 +316,7 @@ The dashboard stores its token in `sessionStorage`, which is simple but readable
 | Suite | Count | Command |
 |---|---|---|
 | Java unit tests (rules, scoring engine, ML client with timeout and circuit breaker, login limiter, stats service, request fingerprint) | 36 | `.\mvnw.cmd test` (from `backend`) |
-| Java integration tests against a real PostgreSQL | 15 | `.\mvnw.cmd verify` (from `backend`; database setup below) |
+| Java integration tests against a real PostgreSQL | 16 | `.\mvnw.cmd verify` (from `backend`; database setup below) |
 | Python tests (scoring maths, API validation, chronological split) | 10 | `pytest` (from `ml-service`, after installing `requirements-dev.txt`) |
 | Frontend unit tests (risk formatting/thresholds, UTC date range helpers) | 4 | `npm test` (from `frontend`) |
 
@@ -385,7 +387,7 @@ The application is not yet deployed to a public host. The production files above
 - Analyst decisions are stored as labels, but retraining the model from them is not automated yet.
 - The final score is the maximum of the rule and model scores. A learned combination would be better.
 - Failed-login throttling is stored in memory per backend instance (no Redis or IP-based limiting yet).
-- No metrics/observability stack (Prometheus/Grafana) yet.
+- Spring Boot Actuator exposes `/actuator/health` and authenticated `/actuator/prometheus`, but no Prometheus/Grafana dashboard stack is bundled yet.
 - Load testing (`docs/performance.md`) was run on a single local Docker Compose host at `14.99 iters/s` peak, not yet against a deployed multi-host environment with TLS.
 - Images are built on the server. Building in CI and pushing to a registry would make deployments faster.
 

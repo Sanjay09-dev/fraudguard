@@ -425,4 +425,36 @@ class FraudguardApiIT {
         assertThat(status(res)).isEqualTo(200);
         assertThat(res.getBody()).isNotNull();
     }
+
+    @Test
+    void actuatorHealthIsPublicAndPrometheusRequiresAuthAndExposesCustomCounters() {
+        ResponseEntity<Map<String, Object>> health = call(HttpMethod.GET,
+                "/actuator/health", null, null, null, OBJECT);
+        assertThat(status(health)).isEqualTo(200);
+        assertThat(health.getBody()).containsEntry("status", "UP");
+        assertThat(health.getBody()).doesNotContainKey("components");
+
+        ResponseEntity<String> unauthProm = http.get()
+                .uri("/actuator/prometheus")
+                .retrieve()
+                .toEntity(String.class);
+        assertThat(status(unauthProm)).isEqualTo(401);
+
+        String token = registerAndLogin();
+        // Trigger a payment with features against unreachable ml.base-url to increment both counters
+        Map<String, Object> withFeatures = new java.util.HashMap<>(payment(newAccount(), "150.00", "IN", "dev-obs"));
+        withFeatures.put("features", Map.of("Amount", 150.0));
+        ResponseEntity<Map<String, Object>> created = pay(token, "obs-" + unique(), withFeatures);
+        assertThat(status(created)).isEqualTo(201);
+
+        ResponseEntity<String> prom = http.get()
+                .uri("/actuator/prometheus")
+                .header("Authorization", "Bearer " + token)
+                .retrieve()
+                .toEntity(String.class);
+        assertThat(status(prom)).isEqualTo(200);
+        assertThat(prom.getBody())
+                .contains("payments_decisions_total")
+                .contains("ml_fallback_total");
+    }
 }
