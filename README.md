@@ -247,7 +247,7 @@ Invoke-RestMethod -Method Post -Uri "http://localhost:8080/api/transactions" `
 }
 ```
 
-A payment may also carry an optional `features` object (`V1` to `V28` and `Amount`). When present, the backend asks the ML service to score it. See the note on the dataset below for why.
+A payment may also carry an optional `features` object (`V1` to `V28` and `Amount`). When present, the backend asks the ML service to score it. See the note on the dataset below for why. The internal ML service exposes `GET /health` (liveness), `GET /ready` (200 only when the model and feature list are loaded, 503 otherwise), `GET /model/info` (version, feature list, threshold, and aggregate metrics from `models/metrics.json`), and `POST /predict` (rejects missing, unknown, or non-finite features with HTTP 422).
 
 ## Machine-learning evaluation
 
@@ -317,7 +317,7 @@ The dashboard stores its token in `sessionStorage`, which is simple but readable
 |---|---|---|
 | Java unit tests (rules, scoring engine, ML client with timeout and circuit breaker, login limiter, stats service, request fingerprint) | 36 | `.\mvnw.cmd test` (from `backend`) |
 | Java integration tests against a real PostgreSQL | 16 | `.\mvnw.cmd verify` (from `backend`; database setup below) |
-| Python tests (scoring maths, API validation, chronological split) | 10 | `pytest` (from `ml-service`, after installing `requirements-dev.txt`) |
+| Python tests (scoring maths, readiness/model info, strict feature validation, chronological split) | 13 | `pytest` (from `ml-service`, after installing `requirements-dev.txt`) |
 | Frontend unit tests (risk formatting/thresholds, UTC date range helpers) | 4 | `npm test` (from `frontend`) |
 
 Run the Python tests from PowerShell:
