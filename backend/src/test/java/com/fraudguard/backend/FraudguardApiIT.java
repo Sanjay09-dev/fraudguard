@@ -2,6 +2,9 @@ package com.fraudguard.backend;
 
 import com.fraudguard.backend.account.Account;
 import com.fraudguard.backend.account.AccountRepository;
+import com.fraudguard.backend.auth.JwtService;
+import com.fraudguard.backend.user.Role;
+import com.fraudguard.backend.user.User;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -38,6 +41,9 @@ class FraudguardApiIT {
 
     @Autowired
     private AccountRepository accounts;
+
+    @Autowired
+    private JwtService jwt;
 
     private RestClient http;
 
@@ -447,9 +453,17 @@ class FraudguardApiIT {
         ResponseEntity<Map<String, Object>> created = pay(token, "obs-" + unique(), withFeatures);
         assertThat(status(created)).isEqualTo(201);
 
-        ResponseEntity<String> prom = http.get()
+        ResponseEntity<String> analystProm = http.get()
                 .uri("/actuator/prometheus")
                 .header("Authorization", "Bearer " + token)
+                .retrieve()
+                .toEntity(String.class);
+        assertThat(status(analystProm)).isEqualTo(403);
+
+        String adminToken = jwt.generate(new User("it-admin-" + unique(), "admin@example.com", "unused", Role.ADMIN));
+        ResponseEntity<String> prom = http.get()
+                .uri("/actuator/prometheus")
+                .header("Authorization", "Bearer " + adminToken)
                 .retrieve()
                 .toEntity(String.class);
         assertThat(status(prom)).isEqualTo(200);

@@ -9,7 +9,8 @@ RUN --mount=type=cache,target=/root/.m2 ./mvnw -B -DskipTests package
 
 # ---- run stage ----
 FROM eclipse-temurin:25-jre
-RUN useradd --system --create-home app
+RUN apt-get update && apt-get install -y --no-install-recommends curl && rm -rf /var/lib/apt/lists/* \
+    && useradd --system --create-home app
 WORKDIR /app
 COPY --from=build /workspace/target/*.jar app.jar
 USER app

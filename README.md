@@ -111,7 +111,7 @@ The first build takes several minutes.
 | What you see | Meaning | Fix |
 |---|---|---|
 | `401` when logging in | The username is not registered, or the password does not match | Register a new user with the command below. |
-| `429` when logging in | Five failed attempts for that username triggered the 15-minute in-memory throttle | Wait for the window to expire, or run `docker compose restart backend` to clear the in-memory lockout. |
+| `429` when logging in | Five failed attempts for that username (or 20 from the same IP) triggered the 15-minute throttle | Wait for the window to expire, or flush the `login:rl:*` keys in Redis (or restart `backend` if Redis is unavailable). |
 | Connection refused | The stack is not running, or the backend is not ready | Run `docker compose up -d`, then wait until `docker compose ps` shows the backend as healthy. |
 | `409 "Username already taken"` when registering | That username is already registered; registration does not replace its password | Sign in with the existing account, or register with a different username and email. |
 
@@ -306,7 +306,7 @@ Both runs passed all configured regression guardrails (error rate `< 1%`, p95 `<
 | Money | `BigDecimal` in Java and `NUMERIC(14,2)` in PostgreSQL, never floating point. |
 | Traceability | `audit_log` records every decision and every analyst review. |
 | Security | BCrypt password hashes, stateless JWT, role checks on alerts, secrets read from environment variables, non-root containers, database and ML service not published. Page sizes are capped at 100. |
-| Login throttling | Five failed attempts per lower-cased username within 15 minutes; counters are in memory per application instance. A targeted attacker could lock a known username until the window expires. |
+| Login throttling | Five failed attempts per lower-cased username (and 20 per client IP) within 15 minutes using atomic Redis counters (`INCR` + `PEXPIRE` Lua script). Falls back to per-instance in-memory throttling with a warning log if Redis is unavailable. |
 | Schema changes | Flyway migrations. Hibernate only validates the schema, it never changes it. |
 
 The dashboard stores its token in `sessionStorage`, which is simple but readable by any script on the page. A production system would use an httpOnly cookie.
@@ -315,7 +315,7 @@ The dashboard stores its token in `sessionStorage`, which is simple but readable
 
 | Suite | Count | Command |
 |---|---|---|
-| Java unit tests (rules, scoring engine, ML client with timeout and circuit breaker, login limiter, stats service, request fingerprint) | 36 | `.\mvnw.cmd test` (from `backend`) |
+| Java unit tests (rules, scoring engine, ML client with timeout and circuit breaker, login limiter, stats service, request fingerprint) | 38 | `.\mvnw.cmd test` (from `backend`) |
 | Java integration tests against a real PostgreSQL | 16 | `.\mvnw.cmd verify` (from `backend`; database setup below) |
 | Python tests (scoring maths, readiness/model info, strict feature validation, chronological split) | 13 | `pytest` (from `ml-service`, after installing `requirements-dev.txt`) |
 | Frontend unit tests (risk formatting/thresholds, UTC date range helpers) | 4 | `npm test` (from `frontend`) |
@@ -386,7 +386,7 @@ The application is not yet deployed to a public host. The production files above
 - The amount limit assumes a single currency. Multi-currency payments would need conversion.
 - Analyst decisions are stored as labels, but retraining the model from them is not automated yet.
 - The final score is the maximum of the rule and model scores. A learned combination would be better.
-- Failed-login throttling is stored in memory per backend instance (no Redis or IP-based limiting yet).
+- Failed-login throttling uses atomic Redis counters (username + IP) with an in-memory fallback when Redis is unavailable; IP detection uses `remoteAddr` directly until a trusted reverse proxy configuration is added.
 - Spring Boot Actuator exposes `/actuator/health` and authenticated `/actuator/prometheus`, but no Prometheus/Grafana dashboard stack is bundled yet.
 - Load testing (`docs/performance.md`) was run on a single local Docker Compose host at `14.99 iters/s` peak, not yet against a deployed multi-host environment with TLS.
 - Images are built on the server. Building in CI and pushing to a registry would make deployments faster.
