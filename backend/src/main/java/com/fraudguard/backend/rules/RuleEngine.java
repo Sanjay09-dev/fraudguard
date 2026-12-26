@@ -2,6 +2,7 @@ package com.fraudguard.backend.rules;
 
 import com.fraudguard.backend.ml.MlClient;
 import com.fraudguard.backend.transaction.Decision;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Component;
 
@@ -20,18 +21,28 @@ public class RuleEngine {
     private final List<FraudRule> rules;
     private final BigDecimal reviewThreshold;
     private final BigDecimal blockThreshold;
+    private final FraudRuleService ruleService;
 
+    @Autowired
     public RuleEngine(List<FraudRule> rules,
                       @Value("${fraud.review-threshold}") BigDecimal reviewThreshold,
-                      @Value("${fraud.block-threshold}") BigDecimal blockThreshold) {
+                      @Value("${fraud.block-threshold}") BigDecimal blockThreshold,
+                      @Autowired(required = false) FraudRuleService ruleService) {
         this.rules = rules;
         this.reviewThreshold = reviewThreshold;
         this.blockThreshold = blockThreshold;
+        this.ruleService = ruleService;
+    }
+
+    public RuleEngine(List<FraudRule> rules, BigDecimal reviewThreshold, BigDecimal blockThreshold) {
+        this(rules, reviewThreshold, blockThreshold, null);
     }
 
     public Outcome evaluate(RuleContext ctx, Optional<MlClient.MlResult> ml) {
         List<RuleHit> hits = rules.stream()
                 .map(rule -> rule.evaluate(ctx))
+                .flatMap(Optional::stream)
+                .map(this::applyRuleConfig)
                 .flatMap(Optional::stream)
                 .toList();
 
@@ -68,5 +79,19 @@ public class RuleEngine {
         String reason = parts.isEmpty() ? "No rules triggered" : String.join("; ", parts);
 
         return new Outcome(ruleScore, mlScore, finalScore, decision, reason, triggered);
+    }
+
+    private Optional<RuleHit> applyRuleConfig(RuleHit hit) {
+        if (ruleService == null) {
+            return Optional.of(hit);
+        }
+        Optional<FraudRuleConfig> cfg = ruleService.findCached(hit.code());
+        if (cfg.isEmpty()) {
+            return Optional.of(hit);
+        }
+        if (!cfg.get().isEnabled()) {
+            return Optional.empty();
+        }
+        return Optional.of(new RuleHit(hit.code(), cfg.get().getWeight(), hit.message()));
     }
 }

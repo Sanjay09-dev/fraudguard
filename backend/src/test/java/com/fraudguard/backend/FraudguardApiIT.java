@@ -534,4 +534,32 @@ class FraudguardApiIT {
                 .toEntity(OBJECT);
         assertThat(status(afterLogout)).isEqualTo(401);
     }
+
+    @Test
+    void fraudRulesRequireAdminRoleAndRecordAuditHistory() {
+        String analystToken = registerAndLogin();
+        assertThat(status(call(HttpMethod.GET, "/api/rules", analystToken, null, null, LIST))).isEqualTo(403);
+        assertThat(status(call(HttpMethod.GET, "/api/rules/audit", analystToken, null, null, LIST))).isEqualTo(403);
+        assertThat(status(call(HttpMethod.PATCH, "/api/rules/HIGH_AMOUNT", analystToken, null,
+                Map.of("enabled", true, "weight", 0.5, "thresholdValue", 60000), OBJECT))).isEqualTo(403);
+
+        String adminToken = jwt.generate(new User("it-rule-admin-" + unique(), "admin@example.com", "unused", Role.ADMIN));
+        ResponseEntity<List<Map<String, Object>>> rules = call(HttpMethod.GET, "/api/rules", adminToken, null, null, LIST);
+        assertThat(status(rules)).isEqualTo(200);
+        assertThat(rules.getBody()).hasSize(4);
+
+        ResponseEntity<Map<String, Object>> updated = call(HttpMethod.PATCH, "/api/rules/HIGH_AMOUNT", adminToken, null,
+                Map.of("enabled", true, "weight", 0.55, "thresholdValue", 60000), OBJECT);
+        assertThat(status(updated)).isEqualTo(200);
+        assertThat(((Number) updated.getBody().get("thresholdValue")).doubleValue()).isEqualTo(60000.0);
+
+        ResponseEntity<List<Map<String, Object>>> audit = call(HttpMethod.GET, "/api/rules/audit", adminToken, null, null, LIST);
+        assertThat(status(audit)).isEqualTo(200);
+        assertThat(audit.getBody()).anySatisfy(entry ->
+                assertThat(entry.get("ruleCode")).isEqualTo("HIGH_AMOUNT"));
+
+        // Restore seeded default so other tests keep deterministic rule behavior
+        assertThat(status(call(HttpMethod.PATCH, "/api/rules/HIGH_AMOUNT", adminToken, null,
+                Map.of("enabled", true, "weight", 0.50, "thresholdValue", 50000), OBJECT))).isEqualTo(200);
+    }
 }
