@@ -3,6 +3,7 @@ package com.fraudguard.backend.auth;
 import com.fraudguard.backend.user.Role;
 import com.fraudguard.backend.user.User;
 import com.fraudguard.backend.user.UserRepository;
+import jakarta.servlet.http.HttpServletRequest;
 import jakarta.validation.Valid;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.responses.ApiResponse;
@@ -61,8 +62,11 @@ public class AuthController {
             @ApiResponse(responseCode = "401", description = "Invalid username or password"),
             @ApiResponse(responseCode = "429", description = "Too many failed attempts; see Retry-After header")
     })
-    public ResponseEntity<LoginResponse> login(@Valid @RequestBody LoginRequest req) {
-        long retryAfter = loginAttempts.retryAfterSeconds(req.username());
+    public ResponseEntity<LoginResponse> login(@Valid @RequestBody LoginRequest req,
+                                               HttpServletRequest request) {
+        // Use remoteAddr directly so callers cannot spoof X-Forwarded-For without a trusted proxy.
+        String clientIp = request.getRemoteAddr();
+        long retryAfter = loginAttempts.retryAfterSeconds(req.username(), clientIp);
         if (retryAfter > 0) {
             return ResponseEntity.status(HttpStatus.TOO_MANY_REQUESTS)
                     .header(HttpHeaders.RETRY_AFTER, Long.toString(retryAfter))
@@ -72,7 +76,7 @@ public class AuthController {
         Optional<User> authenticated = users.findByUsername(req.username())
                 .filter(user -> encoder.matches(req.password(), user.getPasswordHash()));
         if (authenticated.isEmpty()) {
-            loginAttempts.recordFailure(req.username());
+            loginAttempts.recordFailure(req.username(), clientIp);
             throw new ResponseStatusException(
                     HttpStatus.UNAUTHORIZED, "Invalid username or password");
         }
