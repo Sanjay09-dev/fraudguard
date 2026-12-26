@@ -9,6 +9,8 @@ import com.fraudguard.backend.audit.AuditLogRepository;
 import com.fraudguard.backend.ml.MlClient;
 import com.fraudguard.backend.rules.RuleContext;
 import com.fraudguard.backend.rules.RuleEngine;
+import io.micrometer.core.instrument.Counter;
+import io.micrometer.core.instrument.MeterRegistry;
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
@@ -32,11 +34,14 @@ public class TransactionService {
     private final AuditLogRepository audit;
     private final RuleEngine engine;
     private final MlClient ml;
+    private final MeterRegistry meters;
+    private final Counter mlFallbackCounter;
     private final TransactionTemplate tx;
 
     public TransactionService(TransactionRepository txns, AccountRepository accounts,
                               AlertRepository alerts, AuditLogRepository audit,
                               RuleEngine engine, MlClient ml,
+                              MeterRegistry meters,
                               PlatformTransactionManager txManager) {
         this.txns = txns;
         this.accounts = accounts;
@@ -44,6 +49,10 @@ public class TransactionService {
         this.audit = audit;
         this.engine = engine;
         this.ml = ml;
+        this.meters = meters;
+        this.mlFallbackCounter = Counter.builder("ml.fallback")
+                .description("Payments where ML scoring was requested but unavailable; fell back to rules only")
+                .register(meters);
         this.tx = new TransactionTemplate(txManager);
     }
 
@@ -69,7 +78,8 @@ public class TransactionService {
         Optional<MlClient.MlResult> mlResult = ml.score(features);
         RuleEngine.Outcome outcome = engine.evaluate(ctx, mlResult);
 
-        String reason = (mlRequested && mlResult.isEmpty())
+        boolean mlFallback = mlRequested && mlResult.isEmpty();
+        String reason = mlFallback
                 ? outcome.reason() + "; ML unavailable, rules only"
                 : outcome.reason();
         String mlStatus = mlResult.isPresent() ? "used" : (mlRequested ? "unavailable" : "not_provided");
@@ -77,6 +87,10 @@ public class TransactionService {
         try {
             Transaction saved = tx.execute(status -> persist(key, accountId, merchant, amount,
                     currency, country, deviceId, requestHash, outcome, reason, mlStatus));
+            meters.counter("payments.decisions", "decision", outcome.decision().name()).increment();
+            if (mlFallback) {
+                mlFallbackCounter.increment();
+            }
             return new Result(saved, true);
         } catch (DataIntegrityViolationException e) {
             // Two identical requests raced; the other one won. Return its result.
