@@ -384,7 +384,7 @@ fraudguard/
 docker compose -f docker-compose.yml -f docker-compose.prod.yml up -d --build
 ```
 
-The application is not yet deployed to a public host. The production files above are ready for deployment once a server and DNS hostname are configured.
+The application is not yet deployed to a public host. On every push to `main`, `.github/workflows/publish-ghcr.yml` builds and pushes pre-built images to GitHub Container Registry (`ghcr.io/sanjay09-dev/fraudguard-backend`, `fraudguard-frontend`, and `fraudguard-ml-service`, tagged with both the commit SHA and `latest`).
 
 ## Known limitations and next steps
 
@@ -392,9 +392,8 @@ The application is not yet deployed to a public host. The production files above
 - Analyst decisions are stored as labels, but retraining the model from them is not automated yet.
 - The final score is the maximum of the rule and model scores. A learned combination would be better.
 - Failed-login throttling uses atomic Redis counters (username + IP) with an in-memory fallback when Redis is unavailable; IP detection uses `remoteAddr` directly until a trusted reverse proxy configuration is added.
-- Spring Boot Actuator exposes `/actuator/health` and authenticated `/actuator/prometheus`, but no Prometheus/Grafana dashboard stack is bundled yet.
+- Spring Boot Actuator exposes `/actuator/health` and `ADMIN`-only `/actuator/prometheus`, but no Prometheus/Grafana dashboard stack is bundled yet.
 - Load testing (`docs/performance.md`) was run on a single local Docker Compose host at `14.99 iters/s` peak, not yet against a deployed multi-host environment with TLS.
-- Images are built on the server. Building in CI and pushing to a registry would make deployments faster.
 
 ## Author
 
