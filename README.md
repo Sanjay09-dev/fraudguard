@@ -193,12 +193,14 @@ npm run dev
 
 Interactive API documentation is available at [http://localhost:8080/swagger-ui.html](http://localhost:8080/swagger-ui.html) after starting the stack. Use **Authorize** to enter a JWT for protected endpoints.
 
-All API endpoints except `/api/auth/**` need `Authorization: Bearer <token>`. Tokens last 60 minutes.
+All API endpoints except `/api/auth/**` need `Authorization: Bearer <token>`. Access tokens last 15 minutes; the dashboard also receives a 7-day `httpOnly`, `SameSite=Lax` refresh cookie (`Path=/api/auth`, `COOKIE_SECURE=true` in HTTPS production) and keeps the access JWT in memory only.
 
 | Method and path | Purpose | Notes |
 |---|---|---|
 | `POST /api/auth/register` | Create a user (role `ANALYST`) | 201, 400 for invalid input, or 409 if the username or email exists |
-| `POST /api/auth/login` | Get a JWT | 200, 400 for invalid input, 401 on wrong credentials, or 429 after five failures (`Retry-After` header) |
+| `POST /api/auth/login` | Get a short-lived JWT + `httpOnly` refresh cookie | 200, 400 for invalid input, 401 on wrong credentials, or 429 after five failures (`Retry-After` header) |
+| `POST /api/auth/refresh` | Rotate refresh cookie and renew access JWT | Requires `X-FraudGuard-CSRF: 1` header; 200 renewed, 401 missing/expired/revoked cookie, 403 missing CSRF header |
+| `POST /api/auth/logout` | Revoke refresh token in PostgreSQL and clear cookie | Requires `X-FraudGuard-CSRF: 1` header; 204 success, 403 missing CSRF header |
 | `GET /api/me` | Current user and authorities | |
 | `POST /api/accounts` | Create an account with a home country | 201, 400 for invalid input, or 409 for a duplicate account number. Any authenticated user; admin role is not required |
 | `GET /api/accounts` | List accounts | `page` (default 0), `size` (default 20, max 100) |
@@ -309,14 +311,14 @@ Both runs passed all configured regression guardrails (error rate `< 1%`, p95 `<
 | Login throttling | Five failed attempts per lower-cased username (and 20 per client IP) within 15 minutes using atomic Redis counters (`INCR` + `PEXPIRE` Lua script). Falls back to per-instance in-memory throttling with a warning log if Redis is unavailable. |
 | Schema changes | Flyway migrations. Hibernate only validates the schema, it never changes it. |
 
-The dashboard stores its token in `sessionStorage`, which is simple but readable by any script on the page. A production system would use an httpOnly cookie.
+The dashboard keeps its short-lived access JWT in memory only (never `sessionStorage` or `localStorage`) and silently renews it via the hashed, revocable `httpOnly`, `SameSite=Lax` refresh cookie (`Flyway V4`). Set `COOKIE_SECURE=true` when serving over HTTPS.
 
 ## Tests and CI
 
 | Suite | Count | Command |
 |---|---|---|
-| Java unit tests (rules, scoring engine, ML client with timeout and circuit breaker, login limiter, stats service, request fingerprint) | 38 | `.\mvnw.cmd test` (from `backend`) |
-| Java integration tests against a real PostgreSQL | 16 | `.\mvnw.cmd verify` (from `backend`; database setup below) |
+| Java unit tests (rules, scoring engine, ML client with timeout and circuit breaker, login limiter, refresh tokens, stats service, request fingerprint) | 40 | `.\mvnw.cmd test` (from `backend`) |
+| Java integration tests against a real PostgreSQL | 17 | `.\mvnw.cmd verify` (from `backend`; database setup below) |
 | Python tests (scoring maths, readiness/model info, strict feature validation, chronological split) | 13 | `pytest` (from `ml-service`, after installing `requirements-dev.txt`) |
 | Frontend unit tests (risk formatting/thresholds, UTC date range helpers) | 4 | `npm test` (from `frontend`) |
 

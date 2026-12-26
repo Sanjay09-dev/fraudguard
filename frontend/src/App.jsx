@@ -4,7 +4,7 @@ import Mark from './components/Mark'
 import AlertQueue from './components/AlertQueue'
 import Transactions from './components/Transactions'
 import { api } from './api'
-import { clearToken, currentUser } from './auth'
+import { clearToken, currentUser, logoutSession, refreshSession } from './auth'
 
 const Overview = lazy(() => import('./components/Overview'))
 
@@ -71,9 +71,24 @@ function useOpenAlerts(enabled) {
 
 export default function App() {
   const [user, setUser] = useState(currentUser)
+  const [booting, setBooting] = useState(() => !currentUser())
   const [tab, setTab] = useState('overview')
   const [dashboardTransaction, setDashboardTransaction] = useState(null)
   const openAlerts = useOpenAlerts(Boolean(user))
+
+  useEffect(() => {
+    let active = true
+    if (!currentUser()) {
+      refreshSession().then((restored) => {
+        if (!active) return
+        setUser(restored)
+        setBooting(false)
+      })
+    }
+    return () => {
+      active = false
+    }
+  }, [])
 
   useEffect(() => {
     const onLogout = () => setUser(null)
@@ -81,10 +96,19 @@ export default function App() {
     return () => window.removeEventListener('auth:logout', onLogout)
   }, [])
 
-  function logout() {
+  async function logout() {
+    await logoutSession()
     clearToken()
     setUser(null)
     setTab('overview')
+  }
+
+  if (booting) {
+    return (
+      <div className="flex min-h-screen items-center justify-center text-sm text-muted">
+        Checking session…
+      </div>
+    )
   }
 
   if (!user) return <Login onLogin={() => setUser(currentUser())} />
