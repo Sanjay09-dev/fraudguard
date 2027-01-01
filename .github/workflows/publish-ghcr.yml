@@ -36,7 +36,7 @@ jobs:
 
       - name: Compute image tags and labels
         id: meta
-        uses: docker/metadata-action@v5
+        uses: docker/metadata-action@v6
         with:
           images: ghcr.io/sanjay09-dev/fraudguard-${{ matrix.service }}
           tags: |
