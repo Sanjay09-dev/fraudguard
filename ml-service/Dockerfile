@@ -1,4 +1,4 @@
-FROM python:3.12-slim
+FROM python:3.15-slim
 
 # XGBoost needs the OpenMP runtime, which the slim image doesn't include
 RUN apt-get update \
